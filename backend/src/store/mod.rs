@@ -1,0 +1,109 @@
+//! This Installation's local state, in one SQLite database in the Package Data Directory.
+//!
+//! The database holds what only this Installation knows: which skill sets it has, which folder
+//! each one is mapped to, and its own settings. The files of a skill set stay in its folder; they
+//! are never copied here.
+
+pub mod migration;
+#[cfg(test)]
+mod tests;
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::Connection;
+use serde::Serialize;
+
+pub use migration::{LATEST_SCHEMA_VERSION, MigrationError};
+
+/// The database's file name inside the Package Data Directory.
+pub const DATABASE_NAME: &str = "skillsets.sqlite3";
+
+/// How long a statement waits for another connection's lock before it fails.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Why the store could not do what it was asked.
+#[derive(Debug)]
+pub enum StoreError {
+    Storage(rusqlite::Error),
+    /// The database was written by a newer version of this Package.
+    UnsupportedSchema(i64),
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Storage(cause) => write!(f, "{cause}"),
+            Self::UnsupportedSchema(version) => write!(f, "unsupported schema version {version}"),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(cause: rusqlite::Error) -> Self {
+        Self::Storage(cause)
+    }
+}
+
+impl From<MigrationError> for StoreError {
+    fn from(cause: MigrationError) -> Self {
+        match cause {
+            MigrationError::Storage(cause) => Self::Storage(cause),
+            MigrationError::UnsupportedSchema(version) => Self::UnsupportedSchema(version),
+        }
+    }
+}
+
+/// One skill set as the list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSetSummary {
+    pub id: String,
+    pub name: String,
+    /// The folder it is mapped to on this Installation, or `None` when it is not mapped here.
+    pub folder: Option<String>,
+}
+
+/// The open database.
+pub struct Store {
+    connection: Connection,
+}
+
+impl Store {
+    /// Opens the database in `directory`, creating it when it does not exist, and brings its
+    /// schema to the latest version.
+    ///
+    /// # Errors
+    ///
+    /// Returns `UnsupportedSchema` for a database written by a newer version of this Package, and
+    /// `Storage` when SQLite fails.
+    pub fn open(directory: &Path) -> Result<Self, StoreError> {
+        let mut connection = Connection::open(directory.join(DATABASE_NAME))?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        migration::apply(&mut connection)?;
+        Ok(Self { connection })
+    }
+
+    /// Every skill set this Installation knows, by name, then ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Storage` when SQLite fails.
+    pub fn list(&self) -> Result<Vec<SkillSetSummary>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT s.id, s.name, m.folder
+               FROM skill_sets s LEFT JOIN mappings m ON m.skill_set_id = s.id
+              ORDER BY s.name COLLATE NOCASE, s.id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(SkillSetSummary {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                folder: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+}

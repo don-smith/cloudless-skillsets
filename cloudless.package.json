@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "identity": "team.cloudless.skillsets",
+  "version": "0.1.0",
+  "presentation": {
+    "displayName": "Skill Sets",
+    "description": "Shares agent skills, scripts and assets with a Workspace, as folders on each person's computer.",
+    "homepage": "https://github.com/don-smith/cloudless-skillsets"
+  },
+  "protocol": { "major": 1, "minMinor": 0, "maxMinor": 1 },
+  "backends": [
+    {
+      "target": "aarch64-apple-darwin",
+      "path": "backend/cloudless-generated-package-backend-aarch64-apple-darwin",
+      "size": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu",
+      "path": "backend/cloudless-generated-package-backend-x86_64-unknown-linux-gnu",
+      "size": 0,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "ui": {
+    "entrypoint": { "path": "ui/index.js", "size": 0, "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
+    "assets": [],
+    "contract": { "path": "ui/contract.json", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }
+  },
+  "capabilities": [
+    { "identity": "cloudless.workspace-context", "major": 1, "minMinor": 0, "maxMinor": 0 },
+    { "identity": "cloudless.principals", "major": 1, "minMinor": 1, "maxMinor": 1 },
+    { "identity": "cloudless.signing", "major": 1, "minMinor": 0, "maxMinor": 0 },
+    { "identity": "cloudless.synchronization.immutable-record-log", "major": 1, "minMinor": 1, "maxMinor": 1 },
+    { "identity": "cloudless.synchronization.blobs", "major": 1, "minMinor": 1, "maxMinor": 1 }
+  ]
+}
