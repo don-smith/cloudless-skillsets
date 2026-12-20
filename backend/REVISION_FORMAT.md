@@ -25,7 +25,7 @@ All integers are unsigned big endian. Keys, record IDs, blob IDs and hashes are 
 | summary length | 2 | Then the summary: 0 to 280 Unicode scalar values, no control characters. |
 | file count | 2 | 1 to 1,000. |
 | files | | Strictly ascending by path bytes (no duplicates). Each file: |
-| · path length | 1 | Then the path: 1 to 255 bytes, relative, `/`-separated, no empty, `.` or `..` component, no backslash or control character, no component equal to `.git` in any ASCII case, and not ending in `.cloudless-tmp`. |
+| · path length | 1 | Then the path: 1 to 255 bytes, relative, `/`-separated, no empty, `.` or `..` component, no backslash, no control character (U+0000 to U+001F, U+007F to U+009F), no invisible format character (U+200C to U+200F, U+202A to U+202E, U+206A to U+206F, U+FEFF), no component equal to `.git` in any ASCII case, and not ending in `.cloudless-tmp`. |
 | · blob ID | 32 | |
 | · SHA-256 | 32 | Of the plaintext. |
 | · size | 8 | At most 16 MiB (16,777,216). |
@@ -34,9 +34,21 @@ All integers are unsigned big endian. Keys, record IDs, blob IDs and hashes are 
 Further rules:
 
 - The sizes of all files together are at most 64 MiB (67,108,864).
-- No two paths collide on a case-insensitive file system: no two are equal once lowercased,
-  and no path, lowercased, is a folder of another (`a` and `a/b`, `A` and `a/b`). Such a
-  revision is invalid (`paths_collide`), not merely unappliable.
+- No two paths collide once folded. The fold is ASCII only: each byte `0x41` to `0x5A`
+  (`A` to `Z`) becomes that byte plus `0x20` (`a` to `z`), and every other byte stays as it
+  is. It uses no Unicode table, so every build agrees on which revisions are valid. Two paths
+  collide when:
+  - they are equal once folded (`README.md` and `readme.md`);
+  - one, folded, is a folder of the other, folded: equal to the other's bytes before one of
+    its `/` (`a` and `a/b`, `A` and `a/b`); or
+  - they share a folder that is equal once folded but spelled with different bytes (`x/A/y`
+    and `x/a/z`).
+
+  Such a revision is invalid (`paths_collide`), not merely unappliable. Names that differ only
+  in non-ASCII case (`É.md` and `é.md`) or in Unicode normalization (NFC `é` and NFD `e` +
+  U+0301) are valid in the format. A publisher refuses them before sending
+  (`skillsets.paths_collide`, a local refusal): it folds each component with NFC, Unicode
+  lowercase, then NFC again, as macOS would treat them as one name.
 - One blob ID names one content: two files with the same blob ID have the same SHA-256 and
   size.
 - The whole record is at most 262,144 bytes, the record log's canonical limit. With long
@@ -44,16 +56,18 @@ Further rules:
   would need 329,000 bytes).
 - No bytes follow the last file. Every field has one encoding, so `encode(decode(x)) == x`.
 
-The `.git`, `.cloudless-tmp` and collision rules were added to version 1 before any
-revision was shared, so they tightened the format without a new version byte: no revision
-that was valid under them before exists. The frozen vectors are unchanged. A `.git` path
-could otherwise plant a git configuration that runs a command, and the other paths could
-never be written on every supported file system.
+The `.git`, `.cloudless-tmp`, invisible-character and collision rules were added to
+version 1 before any revision was shared, so they changed the format without a new version
+byte: no revision was shared under the earlier rules. The collision fold was first Unicode
+lowercase and is now ASCII only, so validity never depends on a toolchain's Unicode tables.
+The frozen vectors are unchanged. A `.git` path, or a lookalike that HFS+ reads as `.git`
+because it ignores the invisible characters, could otherwise plant a git configuration that
+runs a command, and colliding paths could never be written on every supported file system.
 
 Each limit has its own error in `backend/src/revision/codec.rs`, so a publisher sees which
-one was reached. `backend/src/revision/tests.rs` freezes two literal vectors, built outside
-the codec: a first revision and a child with a parent, two closed tips and a non-ASCII
-name.
+one was reached. `backend/src/revision/tests.rs` freezes three literal vectors, built outside
+the codec: a first revision, a child with a parent, two closed tips and a non-ASCII
+name, and a revision whose paths differ only in non-ASCII case and normalization.
 
 After authenticated opening, the Package also checks that the purpose is
 `skillset.revision`, that the signer equals the author field, and that the author resolves

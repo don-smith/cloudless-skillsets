@@ -14,6 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 cloudless-package-sdk = { path = "../vendor/cloudless/package-sdk" }
 tokio.workspace = true
+unicode-normalization.workspace = true
 
 # The Linux desktop build enables the GTK folder chooser; a headless build does not need GTK.
 [features]

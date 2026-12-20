@@ -54,8 +54,8 @@ pub struct Op {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     pub path: String,
-    /// `folder_changed`, `symlink`, `not_a_file`, `path_invalid`, `content_missing` or
-    /// `write_failed`.
+    /// `folder_changed`, `path_exists` (a file is already where the revision adds one),
+    /// `symlink`, `not_a_file`, `path_invalid`, `content_missing` or `write_failed`.
     pub code: &'static str,
 }
 
@@ -180,30 +180,193 @@ fn writable(op: &Op, now: Option<&FileState>) -> bool {
             .is_some_and(|target| found.as_deref() == Some(target.sha256.as_str()))
 }
 
-/// Checks every op against the folder without writing anything.
+/// Whether `folder` is a folder of `path`: an exact prefix ending at a `/`.
+fn is_folder_of(folder: &str, path: &str) -> bool {
+    path.len() > folder.len() && path.starts_with(folder) && path.as_bytes()[folder.len()] == b'/'
+}
+
+/// The local fold for matching two paths that may be one file on a case-insensitive volume. It
+/// only proposes a pair; [`same_file`] decides, so it never decides validity.
+fn folded(path: &str) -> String {
+    path.to_lowercase()
+}
+
+/// Whether `a` and `b` name the same file now: one file reached by two spellings, as on a
+/// case-insensitive volume.
+#[cfg(unix)]
+fn same_file(root: &Path, a: &str, b: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = |rel: &str| {
+        resolve(root, Path::new(rel))
+            .ok()
+            .and_then(|(folder, name)| fs::symlink_metadata(folder.join(name)).ok())
+            .filter(fs::Metadata::is_file)
+    };
+    match (metadata(a), metadata(b)) {
+        (Some(a), Some(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_root: &Path, _a: &str, _b: &str) -> bool {
+    false
+}
+
+/// Whether a deletion is done although its path is not free: the plan writes a file there under
+/// another spelling (a case-only rename on a case-insensitive volume, `now` being that write's
+/// target), or writes a file under it or at a folder of it (a file⇄folder swap, `now` being
+/// `not_a_file`).
+fn deletion_done(root: &Path, ops: &[Op], op: &Op, now: &Result<Option<FileState>, &str>) -> bool {
+    if op.target.is_some() {
+        return false;
+    }
+    let writes = || ops.iter().filter(|write| write.target.is_some());
+    match now {
+        Ok(None) => true,
+        Ok(Some(state)) => writes().any(|write| {
+            write.path != op.path
+                && folded(&write.path) == folded(&op.path)
+                && write.target.as_ref().and_then(target_state).as_ref() == Some(state)
+                && same_file(root, &write.path, &op.path)
+        }),
+        Err(code) => {
+            *code == "not_a_file"
+                && writes().any(|write| {
+                    is_folder_of(&op.path, &write.path) || is_folder_of(&write.path, &op.path)
+                })
+        }
+    }
+}
+
+/// What may stand at a write's path before the plan's deletions run, because a deletion of the
+/// same plan clears it. `Some(hash)` (lowercase hexadecimal): the file there is the one a
+/// deletion removes under another spelling (one file on a case-insensitive volume), so the write
+/// may also find that hash. `Some("")`: a file at a folder of the path, or a folder at the path
+/// holding only files the plan deletes. Each deletion is still guarded by its own hash.
+fn cleared(
+    root: &Path,
+    ops: &[Op],
+    op: &Op,
+    now: &Result<Option<FileState>, &'static str>,
+) -> Option<String> {
+    let deletions = || ops.iter().filter(|delete| delete.target.is_none());
+    match now {
+        Ok(Some((hash, _))) => {
+            let found = hex(hash);
+            deletions()
+                .any(|delete| {
+                    delete.path != op.path
+                        && folded(&delete.path) == folded(&op.path)
+                        && delete.expected.as_deref() == Some(found.as_str())
+                        && same_file(root, &delete.path, &op.path)
+                })
+                .then_some(found)
+        }
+        Err("not_a_file") => {
+            // A file at a folder of this path, which the plan deletes as it expects.
+            let file_above = deletions().any(|delete| {
+                is_folder_of(&delete.path, &op.path)
+                    && current(root, &delete.path)
+                        .is_ok_and(|now| now.map(|(hash, _)| hex(&hash)) == delete.expected)
+            });
+            (file_above || folder_cleared(root, ops, &op.path)).then(String::new)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `rel` is a folder holding nothing but folders and files the plan deletes.
+fn folder_cleared(root: &Path, ops: &[Op], rel: &str) -> bool {
+    let Ok((folder, name)) = resolve(root, Path::new(rel)) else {
+        return false;
+    };
+    let deleted = |path: &str| {
+        ops.iter()
+            .any(|delete| delete.target.is_none() && delete.path == path)
+    };
+    fn only(path: &Path, rel: &str, deleted: &dyn Fn(&str) -> bool) -> bool {
+        let Ok(entries) = fs::read_dir(path) else {
+            return false;
+        };
+        entries.into_iter().all(|entry| {
+            let Ok(entry) = entry else { return false };
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                return false;
+            };
+            let child = format!("{rel}/{name}");
+            if kind.is_dir() {
+                only(&entry.path(), &child, deleted)
+            } else {
+                kind.is_file() && deleted(&child)
+            }
+        })
+    }
+    let path = folder.join(name);
+    fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir())
+        && only(&path, rel, &deleted)
+}
+
+/// The refusal for a path that holds neither what was expected nor the target: `path_exists`
+/// when the op expected no file (a file of the person's own is there, and the revision now
+/// shares that path), `folder_changed` otherwise.
+fn changed(op: &Op) -> &'static str {
+    if op.expected.is_none() && op.target.is_some() {
+        "path_exists"
+    } else {
+        "folder_changed"
+    }
+}
+
+/// Checks every op against the folder and returns what each write may also find at its path
+/// because a deletion of the plan clears it ([`cleared`]).
+fn checked(root: &Path, ops: &[Op]) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut allowed = BTreeMap::new();
+    for op in ops {
+        let refuse = |code| Refusal {
+            path: op.path.clone(),
+            code,
+        };
+        let now = current(root, &op.path);
+        if deletion_done(root, ops, op, &now)
+            || now
+                .as_ref()
+                .is_ok_and(|now| done(op, now.as_ref()) || writable(op, now.as_ref()))
+        {
+            continue;
+        }
+        if op.target.is_some()
+            && let Some(hash) = cleared(root, ops, op, &now)
+        {
+            allowed.insert(op.path.clone(), hash);
+            continue;
+        }
+        now.map_err(refuse)?;
+        return Err(refuse(changed(op)));
+    }
+    Ok(allowed)
+}
+
+/// Checks every op against the folder without writing anything. A path the same plan clears
+/// counts as free: a file it deletes under another spelling (a case-only rename on a
+/// case-insensitive volume) or a file⇄folder swap, as long as what is there is what the plan
+/// expects to delete.
 ///
 /// # Errors
 ///
-/// Returns the first path that holds neither what was expected nor the target.
+/// Returns the first path that holds neither what was expected nor the target: `path_exists`
+/// when a file is where the plan adds one, `folder_changed` otherwise, or what is in the way.
 pub fn check(root: &Path, ops: &[Op]) -> Result<(), Refusal> {
-    for op in ops {
-        let now = current(root, &op.path).map_err(|code| Refusal {
-            path: op.path.clone(),
-            code,
-        })?;
-        if !done(op, now.as_ref()) && !writable(op, now.as_ref()) {
-            return Err(Refusal {
-                path: op.path.clone(),
-                code: "folder_changed",
-            });
-        }
-    }
-    Ok(())
+    checked(root, ops).map(|_| ())
 }
 
 /// Carries out a recorded plan. `contents` holds the bytes of every target file by SHA-256
-/// (lowercase hexadecimal), checked already. Deletions run first, then writes, each guarded by
-/// the hash it expects.
+/// (lowercase hexadecimal), checked already. Deletions run first, so a deletion that clears a
+/// path (a case-only rename, a file⇄folder swap) runs before the write that needs it; then the
+/// writes. Each is guarded by the hash it expects.
 ///
 /// # Errors
 ///
@@ -214,21 +377,32 @@ pub fn execute(
     ops: &[Op],
     contents: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), Refusal> {
-    check(root, ops)?;
+    let allowed = checked(root, ops)?;
     let (deletions, writes): (Vec<&Op>, Vec<&Op>) = ops.iter().partition(|op| op.target.is_none());
     for op in deletions.into_iter().chain(writes) {
         let refuse = |code| Refusal {
             path: op.path.clone(),
             code,
         };
-        let now = current(root, &op.path).map_err(refuse)?;
+        let now = current(root, &op.path);
+        if deletion_done(root, ops, op, &now) {
+            continue;
+        }
+        let now = now.map_err(refuse)?;
         if done(op, now.as_ref()) {
             continue;
         }
-        if !writable(op, now.as_ref()) {
-            return Err(refuse("folder_changed"));
-        }
         let found = now.map(|(hash, _)| hash);
+        // On a volume where the deleted spelling and this one are two names of one file, the
+        // file a deletion left (a hard link) may still be here: only the hash that deletion
+        // expected.
+        let also = allowed
+            .get(&op.path)
+            .filter(|hash| !hash.is_empty())
+            .is_some_and(|hash| found.map(|found| hex(&found)).as_ref() == Some(hash));
+        if !writable(op, now.as_ref()) && !also {
+            return Err(refuse(changed(op)));
+        }
         match &op.target {
             None => remove_guarded(root, &op.path, found).map_err(refuse)?,
             Some(target) => {
@@ -257,11 +431,15 @@ pub fn execute(
     Ok(())
 }
 
-/// Whether every path of the plan holds its target now.
+/// Whether every path of the plan holds its target now. A deletion counts as done when the
+/// plan's write under another spelling holds its target there (one file on a case-insensitive
+/// volume), or when a file⇄folder swap put a folder or file where it was.
 #[must_use]
 pub fn matches(root: &Path, ops: &[Op]) -> bool {
-    ops.iter()
-        .all(|op| current(root, &op.path).is_ok_and(|now| done(op, now.as_ref())))
+    ops.iter().all(|op| {
+        let now = current(root, &op.path);
+        deletion_done(root, ops, op, &now) || now.is_ok_and(|now| done(op, now.as_ref()))
+    })
 }
 
 /// The suffix of the name a changed file is kept under when it cannot go back to its own path.

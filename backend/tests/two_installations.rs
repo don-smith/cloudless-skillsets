@@ -879,7 +879,31 @@ async fn a_confirmed_overwrite_survives_a_restart_before_the_records_open() {
     drop(b);
     world.faults.lock().unwrap().open_waiting = true;
     let mut b = Node::start(&world, BEN, &dir.path().join("b-data")).await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while b.log_calls("open") == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "B never tried to open its stored records"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // The fault is in effect: no revision is open, so the page knows no latest revision yet.
+    let got = b.get(&id).await;
+    assert_eq!(got["sharing"]["latest"], Value::Null, "{got:#}");
+    // The confirmed overwrite is still recorded as applying, not dropped.
+    let stored: (String, String) = rusqlite::Connection::open(
+        dir.path()
+            .join("b-data")
+            .join(cloudless_generated_package_backend::store::DATABASE_NAME),
+    )
+    .unwrap()
+    .query_row(
+        "SELECT kind, state FROM applies WHERE skill_set_id = ?1",
+        [&id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap();
+    assert_eq!(stored, ("overwrite".to_owned(), "fetching".to_owned()));
     world.faults.lock().unwrap().open_waiting = false;
     b.sync(&world).await;
     b.until(&id, "the overwrite to carry on", |got| {

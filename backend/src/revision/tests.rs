@@ -306,9 +306,94 @@ fn paths_that_collide_on_some_file_system_are_refused() {
             .collect();
         assert_eq!(revision.encode(), Err(CodecError::PathsCollide), "{pair:?}");
     }
-    assert_eq!(colliding_path(["a/b", "a"]), Some("a"));
-    assert_eq!(colliding_path(["a", "A"]), Some("A"));
-    assert_eq!(colliding_path(["a/b", "a/c", "ab", "b/a"]), None);
+    let found =
+        |paths: &[&'static str]| colliding_path(paths.iter().copied()).map(|c| (c.path, c.other));
+    assert_eq!(found(&["a/b", "a"]), Some(("a", "a/b")));
+    assert_eq!(found(&["a", "A"]), Some(("A", "a")));
+    assert_eq!(found(&["x/A/y", "x/a/z"]), Some(("x/a/z", "x/A/y")));
+    assert_eq!(found(&["X/a/y", "x/A/z"]), Some(("x/A/z", "X/a/y")));
+    assert_eq!(found(&["a/b", "a/c", "ab", "b/a", "x/A/y", "x/A/z"]), None);
+    // The format folds ASCII only: these are distinct paths in any build.
+    assert_eq!(found(&["\u{c9}.md", "\u{e9}.md", "e\u{301}.md"]), None);
+}
+
+/// Two names that differ only in non-ASCII case, and a third in NFD, as literal bytes. The
+/// format folds ASCII only, so this revision is valid in every build whatever its Unicode
+/// tables; a publisher refuses it locally instead. Never change this vector.
+const VECTOR_NON_ASCII_PATHS: &str = concat!(
+    "43534b4c53",
+    "01",
+    "01",
+    "1111111111111111111111111111111111111111111111111111111111111111",
+    "77777777777777777777777777777777",
+    "000102030405060708090a0b0c0d0e0f",
+    "0000019b2dcd7c02",
+    "00",
+    "00",
+    "0006",
+    "4d79466c6f77",
+    "0000",
+    "0003",
+    "06",
+    "65cc812e6d64",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "000000000000000c",
+    "00",
+    "05",
+    "c3892e6d64",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "000000000000000c",
+    "00",
+    "05",
+    "c3a92e6d64",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "000000000000000c",
+    "00",
+);
+
+#[test]
+fn non_ascii_case_pairs_are_valid_in_the_format() {
+    let raw = bytes(VECTOR_NON_ASCII_PATHS);
+    let revision = Revision::decode(&raw).unwrap();
+    let paths: Vec<&str> = revision
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(paths, ["e\u{301}.md", "\u{c9}.md", "\u{e9}.md"]);
+    assert_eq!(revision.nonce, [0x77; 16]);
+    assert_eq!(revision.encode().unwrap(), raw);
+}
+
+#[test]
+fn invisible_format_characters_are_invalid_in_paths() {
+    for c in [
+        '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{206A}',
+        '\u{206F}', '\u{FEFF}',
+    ] {
+        for path in [
+            format!(".g{c}it/config"),
+            format!("a{c}.md"),
+            format!("{c}"),
+        ] {
+            let mut revision = first();
+            revision.files.truncate(1);
+            revision.files[0].path = path.clone();
+            assert_eq!(revision.encode(), Err(CodecError::PathInvalid), "{path:?}");
+        }
+    }
+    // Neighbours of the ranges stay valid.
+    for c in [
+        '\u{200B}', '\u{2010}', '\u{2029}', '\u{202F}', '\u{2069}', '\u{2070}', '\u{FEFE}',
+    ] {
+        let mut revision = first();
+        revision.files.truncate(1);
+        revision.files[0].path = format!("a{c}.md");
+        assert!(revision.encode().is_ok(), "{c:?}");
+    }
 }
 
 #[test]

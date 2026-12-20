@@ -4,7 +4,7 @@
 //! `decode` accepts exactly what `encode` writes, `encode(decode(x)) == x`, and the frozen test
 //! vectors in `tests.rs` fail when either side changes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::folder::codec::TEMP_SUFFIX;
 
@@ -95,12 +95,12 @@ pub enum CodecError {
     SummaryInvalid,
     NoFiles,
     TooManyFiles,
-    /// A path is empty, too long, absolute, or has an empty, `.` or `..` component, a backslash
-    /// or a control character, a component equal to `.git` in any case, or a last component
-    /// ending in the temporary-file suffix.
+    /// A path is empty, too long, absolute, or has an empty, `.` or `..` component, a backslash,
+    /// a control or invisible format character, a component equal to `.git` in any ASCII case,
+    /// or a last component ending in the temporary-file suffix.
     PathInvalid,
-    /// Two paths name the same file on a case-insensitive file system, or one path is a folder
-    /// of another file (`a` and `a/b`).
+    /// Two paths are equal once ASCII case is folded, one path is a folder of another file (`a`
+    /// and `a/b`), or one folder is spelled in two ASCII cases (`x/A/y` and `x/a/z`).
     PathsCollide,
     /// The paths are not strictly ascending by bytes: unsorted or duplicated.
     PathsNotSorted,
@@ -144,44 +144,95 @@ impl CodecError {
     }
 }
 
+/// Whether `c` is one of the invisible format characters that HFS+ ignores in file names:
+/// U+200C to U+200F, U+202A to U+202E, U+206A to U+206F and U+FEFF. A name holding one could land
+/// on another name there (`.g\u{200C}it` on `.git`). The ranges are written out, so the rule does
+/// not depend on any Unicode table.
+#[must_use]
+pub const fn is_ignorable_format(c: char) -> bool {
+    matches!(c, '\u{200C}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{206A}'..='\u{206F}' | '\u{FEFF}')
+}
+
 /// Whether `path` may name a file in a revision.
 ///
-/// No component may be `.git` in any case: a revision never writes into a git folder, where a
-/// file such as `.git/config` could run a command. The last component may not end in the
-/// temporary-file suffix that writes use beside their target.
+/// No component may be `.git` in any ASCII case: a revision never writes into a git folder,
+/// where a file such as `.git/config` could run a command. No character may be a control
+/// character (U+0000 to U+001F, U+007F to U+009F) or an invisible format character
+/// ([`is_ignorable_format`]). The last component may not end in the temporary-file suffix that
+/// writes use beside their target.
 #[must_use]
 pub fn valid_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= MAX_PATH_BYTES
-        && !path.chars().any(|c| c == '\\' || c.is_control())
+        && !path
+            .chars()
+            .any(|c| c == '\\' || c.is_control() || is_ignorable_format(c))
         && path.split('/').all(|part| {
             !part.is_empty() && part != "." && part != ".." && !part.eq_ignore_ascii_case(".git")
         })
         && !path.ends_with(TEMP_SUFFIX)
 }
 
-/// The first path of `paths` that collides with an earlier one: the same path when case is
-/// ignored, or a file whose path is a folder of another (`a` and `a/b`, in either order and
-/// any case). Such paths cannot all be written on every supported file system.
-#[must_use]
-pub fn colliding_path<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    let mut files = BTreeSet::new();
-    let mut folders = BTreeSet::new();
+/// Two paths that cannot both be written on every supported file system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Collision<'a> {
+    /// The later path.
+    pub path: &'a str,
+    /// The earlier path it collides with.
+    pub other: &'a str,
+}
+
+/// The first path of `paths` that collides with an earlier one once each component is folded by
+/// `fold`: the same file, a file whose path is a folder of another (`a` and `a/b`, in either
+/// order), or one folder spelled two ways (`x/A/y` and `x/a/z`).
+pub fn collision_by<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    fold: impl Fn(&str) -> String,
+) -> Option<Collision<'a>> {
+    let mut files: BTreeMap<String, &'a str> = BTreeMap::new();
+    // Each folder, folded: its spelling and the path that brought it.
+    let mut folders: BTreeMap<String, (&'a str, &'a str)> = BTreeMap::new();
     for path in paths {
-        let folded = path.to_lowercase();
-        for (end, _) in folded.match_indices('/') {
-            let folder = &folded[..end];
-            if files.contains(folder) {
-                return Some(path);
+        let mut folded = String::with_capacity(path.len());
+        let mut start = 0;
+        for (index, part) in path.split('/').enumerate() {
+            if index > 0 {
+                let spelling = &path[..start - 1];
+                if let Some(other) = files.get(&folded) {
+                    return Some(Collision { path, other });
+                }
+                match folders.get(&folded) {
+                    Some((known, other)) if *known != spelling => {
+                        return Some(Collision { path, other });
+                    }
+                    Some(_) => {}
+                    None => {
+                        folders.insert(folded.clone(), (spelling, path));
+                    }
+                }
+                folded.push('/');
             }
-            folders.insert(folder.to_owned());
+            folded.push_str(&fold(part));
+            start += part.len() + 1;
         }
-        if files.contains(&folded) || folders.contains(&folded) {
-            return Some(path);
+        if let Some(other) = files.get(&folded) {
+            return Some(Collision { path, other });
         }
-        files.insert(folded);
+        if let Some((_, other)) = folders.get(&folded) {
+            return Some(Collision { path, other });
+        }
+        files.insert(folded, path);
     }
     None
+}
+
+/// The first collision of `paths` under the format's fold: ASCII `A` to `Z` become `a` to `z`,
+/// and every other byte stays as it is. Whether a revision is valid never depends on Unicode
+/// tables. A publisher also refuses wider collisions (see `sharing::publish`), as a local
+/// refusal.
+#[must_use]
+pub fn colliding_path<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<Collision<'a>> {
+    collision_by(paths, str::to_ascii_lowercase)
 }
 
 fn valid_text(text: &str, min: usize, max: usize) -> bool {

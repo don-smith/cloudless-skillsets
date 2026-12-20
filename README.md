@@ -66,7 +66,9 @@ A skill set folder needs two files at the top:
 
 - `README.md`.
 
-The Package always ignores `.git/`, `node_modules/`, `.DS_Store`, `*.log`, `.env` and `.env.*`. The `ignore` patterns use a subset of gitignore: `*`, `**`, a trailing `/` for folders, and a leading `!` to include a path again.
+The Package always ignores `.git/`, `node_modules/`, `.DS_Store`, `*.log`, `.env` and `.env.*`. The `ignore` patterns use a subset of gitignore: `*`, `**`, a trailing `/` for folders, and a leading `!` to include a path again. A leading `!` can include a default again, except `.git`: a `.git` file or folder, in any case, is always ignored, and `!` cannot undo that.
+
+A shared file's path must also follow the revision format's rules. In short: at most 255 bytes; no backslash, control character or invisible formatting character; no `.git` component in any case; and no name ending in `.cloudless-tmp`. Two paths may not name the same file or folder on a case-insensitive file system. `backend/REVISION_FORMAT.md` gives the exact rules.
 
 To add a skill set, select **+** in the Skill sets panel. Choose the folder with **Choose folder…**, or type its absolute path, then select **Preview**. The preview shows what the folder holds, or what is missing. A folder inside a git working tree needs a confirmation.
 

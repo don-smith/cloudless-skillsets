@@ -331,11 +331,24 @@ describe("Skill Sets page", () => {
       "no_publication",
       "content_mismatch",
       "author_mismatch",
+      "path_invalid",
+      "paths_collide",
     ]) {
       const text = refusalText(createPackageRequestError({ packageError: { code: `skillsets.${code}` } }), "FALLBACK");
       expect(text, code).not.toBe("FALLBACK");
       expect(text, code).not.toContain("skillsets.");
     }
+    const collide = refusalText(
+      createPackageRequestError({ packageError: { code: "skillsets.paths_collide", details: { path: "readme.md", other: "README.md" } } }),
+      "FALLBACK",
+    );
+    expect(collide).toContain("readme.md and README.md cannot both be shared");
+    const invalid = refusalText(
+      createPackageRequestError({ packageError: { code: "skillsets.path_invalid", details: { path: ".g\u200cit/config" } } }),
+      "FALLBACK",
+    );
+    expect(invalid).toContain("no .git file or folder in any case");
+    expect(invalid).not.toContain("upper and lower case");
   });
 
   it("unmaps after a confirmation that says the files stay, then offers to map a folder", async () => {
@@ -1028,6 +1041,31 @@ describe("Incoming revisions", () => {
     expect(note.textContent).toContain("Revision 3 from Ana wasn't applied. run.sh changed in /home/someone/myflow");
     expect(note.textContent).toContain("it never overwrites a change it hasn't seen.");
     expect(buttonNamed("Dismiss")).toBeUndefined();
+    buttonNamed("Try again")!.click();
+    await settle();
+    expect(client.calls.some(({ operation }) => operation === "skillset.apply.dismiss")).toBe(true);
+
+    await unmount();
+  });
+
+  it("says a file of your own is in the way of a new path, without offering to overwrite it", async () => {
+    const sharing: Sharing = { ...BEHIND, incoming: incoming("failed", { errorCode: "path_exists", errorPath: ".env" }) };
+    const client = fakeClient({
+      list: () => ({ skillSets: [{ ...shared, incoming: "failed" }] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing }),
+        "skillset.revisions": () => ({ revisions: [], truncated: false }),
+        "skillset.apply.dismiss": () => ({}),
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    const note = root.querySelector<HTMLElement>(".message")!;
+    expect(note.textContent).toContain(
+      "Revision 3 from Ana wasn't applied. .env is already in the folder, and revision 3 now shares it. Move or rename your copy, then Try again.",
+    );
+    expect(note.textContent).not.toContain("changed in");
+    expect(buttonNamed("Apply and overwrite my edits")).toBeUndefined();
     buttonNamed("Try again")!.click();
     await settle();
     expect(client.calls.some(({ operation }) => operation === "skillset.apply.dismiss")).toBe(true);

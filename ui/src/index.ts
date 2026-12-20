@@ -33,6 +33,7 @@ import {
   joinProgressText,
   localChangeText,
   overwriteText,
+  pathExistsText,
   plural,
   refusalText,
   splitText,
@@ -1088,15 +1089,22 @@ export function mount(context: PackageMountContext): PackageUnmount {
           return;
         case "failed": {
           const where = incoming.errorPath === null ? "A file" : incoming.errorPath;
+          const tryAgain = button("Try again", () => void dismissApply(selected.id));
+          if (incoming.errorCode === "path_exists") {
+            // A file of the person's own: no overwrite is offered for it.
+            stateMessage(
+              `${key}:path_exists:${incoming.errorPath ?? ""}`,
+              `${from} wasn't applied. ${pathExistsText(where, revision.number)}`,
+              "warning",
+              [tryAgain],
+            );
+            return;
+          }
           stateMessage(
             `${key}:${incoming.errorPath ?? ""}`,
             `${from} wasn't applied. ${where} changed in ${folder} while Cloudless was applying it, so Cloudless left it as it is: it never overwrites a change it hasn't seen.`,
             "warning",
-            [
-              showEdits,
-              overwriteButton,
-              button("Try again", () => void dismissApply(selected.id)),
-            ],
+            [showEdits, overwriteButton, tryAgain],
           );
           return;
         }

@@ -20,12 +20,13 @@ use cloudless_package_sdk::{BackendError, CancellationToken};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
 
 use super::{Inner, blocking, descriptors, operation_owner, retain};
 use crate::folder::codec::hex;
 use crate::revision::codec::{
     CodecError, MAX_CANONICAL_BYTES, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, colliding_path,
-    parse_hash, parse_hex, valid_path,
+    collision_by, parse_hash, parse_hex, valid_path,
 };
 use crate::revision::{PURPOSE, Revision, RevisionFile};
 use crate::service::{self, cancelled, lock, not_found, problem_codes, storage_error};
@@ -59,9 +60,11 @@ pub const FILE_TOO_LARGE: &str = "skillsets.file_too_large";
 pub const REVISION_TOO_LARGE: &str = "skillsets.revision_too_large";
 /// The record would be larger than the record log accepts. Details: `limit`.
 pub const RECORD_TOO_LARGE: &str = "skillsets.record_too_large";
-/// A path a revision cannot carry, or one that collides with another path (the same path in
-/// another case, or a file named like a folder). Details: `path`.
+/// A path a revision cannot carry (`revision::codec::valid_path`). Details: `path`.
 pub const PATH_INVALID: &str = "skillsets.path_invalid";
+/// Two paths that would be one file or folder on some file system: they differ only in case or
+/// in Unicode normalization, or a file is named like a folder. Details: `path`, `other`.
+pub const PATHS_COLLIDE: &str = "skillsets.paths_collide";
 /// A file changed while it was being captured. Retryable.
 pub const FOLDER_CHANGED: &str = "skillsets.folder_changed";
 /// The folder cannot be published as it is. Details: `problem`.
@@ -110,6 +113,18 @@ pub fn summary(text: &str, required: bool) -> Result<String, BackendError> {
     Ok(trimmed.to_owned())
 }
 
+/// The stricter fold a publisher applies before sending: NFC, Unicode lowercase, then NFC again,
+/// so names that differ only in case or in how an accented letter is composed (NFC and NFD)
+/// count as one, as they do on macOS. Its refusal is local, so its Unicode tables never decide
+/// whether a received revision is valid; the format folds ASCII only.
+fn publish_fold(part: &str) -> String {
+    part.nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .nfc()
+        .collect()
+}
+
 /// The limit errors, each with its own code, for a set of files.
 fn check_limits(files: &[CapturedFile], name: &str, summary: &str) -> Result<(), BackendError> {
     if files.len() > MAX_FILES {
@@ -131,8 +146,13 @@ fn check_limits(files: &[CapturedFile], name: &str, summary: &str) -> Result<(),
         }
         total += file.size;
     }
-    if let Some(path) = colliding_path(files.iter().map(|file| file.path.as_str())) {
-        return Err(refuse(PATH_INVALID, json!({ "path": path })));
+    if let Some(found) = colliding_path(files.iter().map(|file| file.path.as_str()))
+        .or_else(|| collision_by(files.iter().map(|file| file.path.as_str()), publish_fold))
+    {
+        return Err(refuse(
+            PATHS_COLLIDE,
+            json!({ "path": found.path, "other": found.other }),
+        ));
     }
     if total > MAX_TOTAL_BYTES {
         return Err(refuse(
@@ -777,6 +797,43 @@ mod tests {
         let mut bad = files(1, 8, 1);
         bad[0].path = "a\\b".to_owned();
         assert_eq!(code(check_limits(&bad, "Kit", "")), PATH_INVALID);
+    }
+
+    fn named(paths: &[&str]) -> Vec<CapturedFile> {
+        let mut sorted = paths.to_vec();
+        sorted.sort_unstable();
+        sorted
+            .into_iter()
+            .map(|path| CapturedFile {
+                path: path.to_owned(),
+                sha256: "a".repeat(64),
+                size: 1,
+                executable: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn colliding_paths_have_their_own_refusal_naming_both() {
+        for (pair, path, other) in [
+            (["README.md", "readme.md"], "readme.md", "README.md"),
+            (["x/A/y", "x/a/z"], "x/a/z", "x/A/y"),
+            (["a", "a/b"], "a/b", "a"),
+            // Valid in the format, which folds ASCII only, but one name on macOS.
+            (["\u{c9}.md", "\u{e9}.md"], "\u{e9}.md", "\u{c9}.md"),
+            (["e\u{301}.md", "\u{e9}.md"], "\u{e9}.md", "e\u{301}.md"),
+            (["Caf\u{c9}/a", "caf\u{e9}/b"], "caf\u{e9}/b", "Caf\u{c9}/a"),
+        ] {
+            let refused = check_limits(&named(&pair), "Kit", "").unwrap_err();
+            assert_eq!(refused.code(), PATHS_COLLIDE, "{pair:?}");
+            assert_eq!(refused.details()["path"], path, "{pair:?}");
+            assert_eq!(refused.details()["other"], other, "{pair:?}");
+        }
+        assert!(check_limits(&named(&["\u{e9}.md", "e.md", "x/A/y", "x/A/z"]), "Kit", "").is_ok());
+        assert_eq!(
+            code(check_limits(&named(&[".g\u{200C}it/config"]), "Kit", "")),
+            PATH_INVALID
+        );
     }
 
     #[test]

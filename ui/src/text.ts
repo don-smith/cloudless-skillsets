@@ -45,6 +45,11 @@ export function folderProblemText(problem: FolderProblem, folder: string): strin
   }
 }
 
+/** Why an apply stopped with `path_exists`: a file of the person's own is where the revision adds one. */
+export function pathExistsText(path: string, revisionNumber: number): string {
+  return `${path} is already in the folder, and revision ${revisionNumber} now shares it. Move or rename your copy, then Try again.`;
+}
+
 /** The text for a failed request: a known refusal explained, or the error code. */
 export function refusalText(error: unknown, fallback: string): string {
   if (!isPackageRequestError(error) || error.packageError === null) return fallback;
@@ -77,7 +82,11 @@ export function refusalText(error: unknown, fallback: string): string {
     case "skillsets.record_too_large":
       return "The list of files is too long for one revision (256 KiB). Use fewer files or shorter paths.";
     case "skillsets.path_invalid":
-      return `${path} cannot be shared. A path must be at most 255 bytes, with no backslash or control character, no .git folder and no name ending in .cloudless-tmp. Two paths may not differ only in upper and lower case, and a file may not have the same name as a folder.`;
+      return `${path} cannot be shared. A path must be at most 255 bytes, with no backslash, control character or invisible formatting character, no .git file or folder in any case, and no name ending in .cloudless-tmp.`;
+    case "skillsets.paths_collide": {
+      const other = typeof details.other === "string" ? details.other : "another path";
+      return `${path} and ${other} cannot both be shared: on some computers they are the same file or folder, because their names differ only in upper and lower case or in how accented letters are stored, or a file has the name of a folder. Rename one of them, then publish again.`;
+    }
     case "skillsets.folder_changed":
       return "A file changed while Cloudless was copying it. Try again.";
     case "skillsets.folder_problem":

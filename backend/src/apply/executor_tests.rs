@@ -227,9 +227,162 @@ fn a_file_that_appeared_where_the_plan_adds_one_is_refused() {
     let refusal = execute(root, &ops, &contents).unwrap_err();
     assert_eq!(refusal.path, "skills/new/SKILL.md");
     assert_eq!(
+        refusal.code, "path_exists",
+        "not a change made while applying"
+    );
+    assert_eq!(
         fs::read_to_string(root.join("skills/new/SKILL.md")).unwrap(),
         "someone else's\n"
     );
+    // Moving the file aside lets the same plan finish.
+    fs::rename(
+        root.join("skills/new/SKILL.md"),
+        root.join("skills/new/mine.md"),
+    )
+    .unwrap();
+    execute(root, &ops, &contents).unwrap();
+    assert!(matches(root, &ops));
+}
+
+/// Applies `base` -> `target` to a folder laid out as `base`, twice (the second run adopts), and
+/// checks the folder ends as `target`.
+fn apply_between(
+    root: &Path,
+    base: &[(&str, &str, bool)],
+    target: &[(&str, &str, bool)],
+) -> Vec<Op> {
+    let (base, _) = revision(base);
+    let (target, contents) = revision(target);
+    let ops = plan(&from(&base), &target, &Ignore::defaults());
+    execute(root, &ops, &contents).unwrap();
+    assert!(matches(root, &ops));
+    assert_eq!(scanned(root), from(&target));
+    execute(root, &ops, &contents).unwrap();
+    assert!(matches(root, &ops));
+    ops
+}
+
+#[test]
+fn a_file_can_become_a_folder_between_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base = [("README.md", "# Kit\n", false), ("a", "file\n", false)];
+    lay_out(root, &base);
+    apply_between(
+        root,
+        &base,
+        &[("README.md", "# Kit\n", false), ("a/b", "inside\n", false)],
+    );
+    assert_eq!(fs::read_to_string(root.join("a/b")).unwrap(), "inside\n");
+}
+
+#[test]
+fn a_folder_can_become_a_file_between_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base = [
+        ("README.md", "# Kit\n", false),
+        ("a/b", "inside\n", false),
+        ("a/c/d", "deeper\n", false),
+    ];
+    lay_out(root, &base);
+    let ops = apply_between(
+        root,
+        &base,
+        &[("README.md", "# Kit\n", false), ("a", "file\n", false)],
+    );
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "file\n");
+    // A restart after the deletions, before the write.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    lay_out(root, &[("README.md", "# Kit\n", false)]);
+    let (_, contents) = revision(&[("a", "file\n", false)]);
+    execute(root, &ops, &contents).unwrap();
+    assert!(matches(root, &ops));
+}
+
+#[test]
+fn a_swap_is_refused_when_the_obstacle_is_not_what_the_plan_deletes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base = [("README.md", "# Kit\n", false), ("a/b", "inside\n", false)];
+    lay_out(root, &base);
+    // A file of the person's own in the folder that becomes a file.
+    fs::write(root.join("a/mine.md"), "mine\n").unwrap();
+    let (base_revision, _) = revision(&base);
+    let (target, contents) = revision(&[("README.md", "# Kit\n", false), ("a", "file\n", false)]);
+    let ops = plan(&from(&base_revision), &target, &Ignore::defaults());
+    let refusal = execute(root, &ops, &contents).unwrap_err();
+    assert_eq!(refusal.path, "a");
+    assert_eq!(fs::read_to_string(root.join("a/b")).unwrap(), "inside\n");
+    assert_eq!(
+        fs::read_to_string(root.join("a/mine.md")).unwrap(),
+        "mine\n"
+    );
+
+    // A file that becomes a folder, edited since: never removed unseen.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base = [("README.md", "# Kit\n", false), ("a", "file\n", false)];
+    lay_out(root, &base);
+    fs::write(root.join("a"), "edited\n").unwrap();
+    let (base_revision, _) = revision(&base);
+    let (target, contents) =
+        revision(&[("README.md", "# Kit\n", false), ("a/b", "inside\n", false)]);
+    let ops = plan(&from(&base_revision), &target, &Ignore::defaults());
+    assert!(execute(root, &ops, &contents).is_err());
+    assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "edited\n");
+}
+
+/// A case-only rename with a content change, on a simulated case-insensitive volume: a hard link
+/// makes `Foo.md` and `foo.md` one file, as they are on macOS.
+#[cfg(unix)]
+#[test]
+fn a_case_only_rename_applies_on_a_case_insensitive_volume() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base = [("README.md", "# Kit\n", false), ("Foo.md", "old\n", false)];
+    let target = [("README.md", "# Kit\n", false), ("foo.md", "new\n", false)];
+    lay_out(root, &base);
+    fs::hard_link(root.join("Foo.md"), root.join("foo.md")).unwrap();
+    let (base_revision, _) = revision(&base);
+    let (target_revision, contents) = revision(&target);
+    let ops = plan(&from(&base_revision), &target_revision, &Ignore::defaults());
+    assert_eq!(ops.len(), 2, "a write of foo.md and a deletion of Foo.md");
+    check(root, &ops).unwrap();
+    execute(root, &ops, &contents).unwrap();
+    assert!(!root.join("Foo.md").exists());
+    assert_eq!(fs::read_to_string(root.join("foo.md")).unwrap(), "new\n");
+    assert!(matches(root, &ops));
+    // What macOS shows after it: Foo.md is foo.md, with the target. The deletion counts as done,
+    // and a run after a restart deletes nothing.
+    fs::hard_link(root.join("foo.md"), root.join("Foo.md")).unwrap();
+    assert!(matches(root, &ops));
+    execute(root, &ops, &contents).unwrap();
+    assert_eq!(fs::read_to_string(root.join("foo.md")).unwrap(), "new\n");
+
+    // The same file edited since the base: neither spelling is free, and nothing changes.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    lay_out(root, &base);
+    fs::write(root.join("Foo.md"), "edited\n").unwrap();
+    fs::hard_link(root.join("Foo.md"), root.join("foo.md")).unwrap();
+    assert!(check(root, &ops).is_err());
+    assert!(execute(root, &ops, &contents).is_err());
+    assert_eq!(fs::read_to_string(root.join("foo.md")).unwrap(), "edited\n");
+
+    // Two separate files on a case-sensitive volume: foo.md is the person's own, not the file
+    // the plan deletes, so it is never overwritten even with the same content.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    lay_out(root, &base);
+    fs::write(root.join("foo.md"), "old\n").unwrap();
+    let refusal = execute(root, &ops, &contents).unwrap_err();
+    assert_eq!(
+        (refusal.path.as_str(), refusal.code),
+        ("foo.md", "path_exists")
+    );
+    assert_eq!(fs::read_to_string(root.join("Foo.md")).unwrap(), "old\n");
 }
 
 #[test]
