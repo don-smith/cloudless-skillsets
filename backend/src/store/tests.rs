@@ -67,6 +67,7 @@ fn lists_skill_sets_by_name_with_their_folder_when_mapped() {
                 joining: false,
                 incoming: None,
                 edited: false,
+                split: false,
             },
             SkillSetSummary {
                 id: ID_A.to_owned(),
@@ -79,6 +80,7 @@ fn lists_skill_sets_by_name_with_their_folder_when_mapped() {
                 joining: false,
                 incoming: None,
                 edited: false,
+                split: false,
             },
         ]
     );
@@ -377,6 +379,7 @@ fn capture() -> super::Capture {
         name: "Kit".to_owned(),
         summary: String::new(),
         parent: None,
+        closes: Vec::new(),
         nonce: "0".repeat(32),
         sent_at: 1,
         files: vec![super::CapturedFile {
@@ -386,6 +389,23 @@ fn capture() -> super::Capture {
             executable: false,
         }],
     }
+}
+
+#[test]
+fn a_capture_keeps_its_closes_and_reads_one_captured_without_them() {
+    let mut with = capture();
+    with.closes = vec!["c".repeat(64), "d".repeat(64)];
+    let text = serde_json::to_string(&with).unwrap();
+    assert_eq!(serde_json::from_str::<super::Capture>(&text).unwrap(), with);
+    // An intent captured before splits were detected has no `closes`.
+    let before = serde_json::to_string(&capture()).unwrap();
+    assert!(!before.contains("closes"));
+    assert!(
+        serde_json::from_str::<super::Capture>(&before)
+            .unwrap()
+            .closes
+            .is_empty()
+    );
 }
 
 #[test]

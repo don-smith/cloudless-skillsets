@@ -551,22 +551,38 @@ pub async fn reconcile_owners(inner: &Arc<Inner>) -> Result<(), BackendError> {
 /// The revisions to retain, with whether to fetch them, and the IDs of every revision to keep
 /// (which includes revisions in use that are not opened yet). A pure function of the
 /// projection, the mappings' bases and the revisions in use.
+///
+/// Kept: the latest revision of every skill set, every other tip (so a split can be compared),
+/// every base and every revision in use. A tip is fetched when it is 8 MiB or less; the latest
+/// also when a copy here is behind it, since it is about to be applied.
 #[must_use]
 pub fn wanted_revisions(
     projection: &Projection,
     bases: &BTreeMap<String, String>,
     in_use: &[String],
 ) -> (BTreeMap<String, (Revision, bool)>, BTreeSet<String>) {
+    const SMALL: u64 = 8 * 1024 * 1024;
+    let small = |revision: &Projected| {
+        revision
+            .revision
+            .files
+            .iter()
+            .map(|file| file.size)
+            .sum::<u64>()
+            <= SMALL
+    };
     let mut wanted = BTreeMap::new();
     for (skill_set_id, latest) in projection.latest_by_skill_set() {
-        let total: u64 = latest.revision.files.iter().map(|file| file.size).sum();
         let behind = bases
             .get(skill_set_id)
             .is_some_and(|base| *base != latest.id);
         wanted.insert(
             latest.id.clone(),
-            (latest.revision.clone(), behind || total <= 8 * 1024 * 1024),
+            (latest.revision.clone(), behind || small(latest)),
         );
+        for other in projection.history(skill_set_id).others() {
+            wanted.insert(other.id.clone(), (other.revision.clone(), small(other)));
+        }
     }
     for id in bases.values().chain(in_use) {
         if let Some(revision) = projection.revisions.get(id) {
@@ -641,7 +657,7 @@ mod retention_tests {
             id: id(n),
             order: format!("{n:082x}"),
             skill_set_id: skill_set.to_owned(),
-            parent: None,
+            parent: (n > 1).then(|| id(n - 1)),
             number: u64::from(n),
             changes_scripts: false,
             revision: Revision {
@@ -720,6 +736,45 @@ mod retention_tests {
             "a copy is behind it: fetched to be applied"
         );
         assert!(!wanted[&id(3)].1, "not mapped here: background retention");
+    }
+
+    #[test]
+    fn every_other_tip_is_kept_until_it_is_closed() {
+        // 1 ← 2 ← 4 (latest, the base) and 1 ← 3: a split. 3 is kept; 1 and 2 are released.
+        let mut other = projected(SET, 3, 10);
+        other.parent = Some(id(1));
+        let mut latest = projected(SET, 4, 10);
+        latest.parent = Some(id(2));
+        let all = projection(&[projected(SET, 1, 10), projected(SET, 2, 10), other, latest]);
+        let bases = BTreeMap::from([(SET.to_owned(), id(4))]);
+        let (wanted, keep) = wanted_revisions(&all, &bases, &[]);
+        assert_eq!(
+            wanted.keys().cloned().collect::<Vec<_>>(),
+            vec![id(3), id(4)]
+        );
+        assert!(wanted[&id(3)].1, "a small other tip is fetched");
+        assert_eq!(keep.into_iter().collect::<Vec<_>>(), vec![id(3), id(4)]);
+
+        // Revision 5 on 4 closes 3: only 5 and the base are kept.
+        let mut closing = projected(SET, 5, 10);
+        let mut three = [0; 32];
+        three[31] = 3;
+        closing.revision.closes = vec![three];
+        let mut all = all;
+        all.revisions.insert(closing.id.clone(), closing);
+        let keep = wanted_revisions(&all, &bases, &[]).1;
+        assert_eq!(keep.into_iter().collect::<Vec<_>>(), vec![id(4), id(5)]);
+    }
+
+    #[test]
+    fn a_large_other_tip_is_kept_without_fetching() {
+        let mut other = projected(SET, 2, 9 * 1024 * 1024);
+        other.parent = Some(id(1));
+        let mut latest = projected(SET, 3, 10);
+        latest.parent = Some(id(1));
+        let all = projection(&[projected(SET, 1, 10), other, latest]);
+        let (wanted, _) = wanted_revisions(&all, &BTreeMap::from([(SET.to_owned(), id(3))]), &[]);
+        assert!(!wanted[&id(2)].1);
     }
 
     #[test]

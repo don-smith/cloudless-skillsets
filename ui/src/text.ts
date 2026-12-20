@@ -2,7 +2,7 @@
 
 import { isPackageRequestError } from "@cloudless/package-ui-sdk";
 
-import type { Change, FolderProblem, ManifestProblem, PathChange } from "./contract.generated";
+import type { Change, FolderProblem, ManifestProblem, PathChange, RevisionRef, Split } from "./contract.generated";
 
 /** Why a folder cannot be mapped (`skillsets.mapping_refused` `reason`). */
 export const MAPPING_REFUSAL_TEXT: Readonly<Record<string, string>> = {
@@ -197,4 +197,37 @@ export function overwriteText(edit: PathChange): string {
     default:
       return "edited here — replaced";
   }
+}
+
+/** The most other tips one revision closes (the revision format's limit). */
+const MAX_CLOSES = 16;
+
+/** Names in a sentence: "Ana", "Ana and Ben", "Ana, Ben and Cy". */
+function names(list: readonly string[]): string {
+  const unique = [...new Set(list)];
+  if (unique.length <= 1) return unique[0] ?? "";
+  return `${unique.slice(0, -1).join(", ")} and ${unique[unique.length - 1]}`;
+}
+
+/** The split message: where the history split, who published, and how to resolve it. */
+export function splitText(split: Split, latest: RevisionRef): string {
+  const resolve = split.otherCount > MAX_CLOSES
+    ? `Publishing a new revision closes the ${MAX_CLOSES} newest branches; publish again to close the rest.`
+    : "Publishing a new revision resolves the split.";
+  const from = split.fromNumber;
+  const other = split.others[0];
+  if (split.otherCount === 1 && other !== undefined && from !== null
+    && other.number === from + 1 && latest.number === from + 1) {
+    const both = other.publisher === latest.publisher
+      ? `${latest.publisher} published revision ${from + 1} twice from it.`
+      : `${other.publisher} and ${latest.publisher} both published revision ${from + 1} from it.`;
+    const mine = other.publisher === latest.publisher
+      ? "the later one as the latest; the other"
+      : `${latest.publisher}'s as the latest; ${other.publisher}'s`;
+    return `The history split at revision ${from}. ${both} Everyone sees ${mine} stays in the list. ${resolve}`;
+  }
+  const at = from === null ? "" : ` at revision ${from}`;
+  const branches = split.otherCount === 1 ? "another branch" : `${split.otherCount} other branches`;
+  const stay = split.otherCount === 1 ? "it stays" : "they stay";
+  return `The history split${at}. ${names(split.others.map((tip) => tip.publisher))} published on ${branches}. Everyone sees revision ${latest.number} by ${latest.publisher} as the latest; ${stay} in the list. ${resolve}`;
 }

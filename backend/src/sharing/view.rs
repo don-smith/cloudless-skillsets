@@ -87,6 +87,7 @@ pub fn list(
             };
             summary.revision = Some(revision.number);
             summary.joining = joining(&summary.id);
+            summary.split = projection.history(&summary.id).split();
         }
     }
     for (id, revision) in latest {
@@ -104,6 +105,7 @@ pub fn list(
             joining: joining(id),
             incoming: None,
             edited: false,
+            split: projection.history(id).split(),
         });
     }
     local.sort_by(|a, b| {
@@ -157,6 +159,24 @@ pub struct SharingView {
     pub incoming: Option<IncomingView>,
     /// How many paths differ between the folder and its base revision.
     pub edits: u64,
+    /// The history split: it has tips other than the latest.
+    pub split: Option<SplitView>,
+}
+
+/// The most other tips a split view lists.
+pub const MAX_LISTED_TIPS: usize = 20;
+
+/// A split history: the latest revision, the other tips, and where the newest of them split
+/// from the latest revision's line.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitView {
+    /// The number of the revision both lines start from, when they share one.
+    pub from_number: Option<u64>,
+    /// The other tips, newest first, at most [`MAX_LISTED_TIPS`].
+    pub others: Vec<RevisionRef>,
+    /// How many other tips there are. Publishing closes at most 16 of them.
+    pub other_count: u64,
 }
 
 /// The latest revision while the copy is not based on it.
@@ -197,6 +217,7 @@ impl SharingView {
             join: None,
             incoming: None,
             edits: 0,
+            split: None,
         }
     }
 }
@@ -229,16 +250,30 @@ pub async fn sharing(inner: &Arc<Inner>, skill_set_id: &str) -> Result<SharingVi
         Ok((mapped, base, intent, join))
     })
     .await?;
-    let (latest, base_number) = {
+    let (latest, base_number, split) = {
         let projection = inner
             .projection
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let history = projection.history(skill_set_id);
+        let split = history.split().then(|| {
+            let others = history.others();
+            (
+                history.fork_point(others[0]).map(|from| from.number),
+                others
+                    .iter()
+                    .take(MAX_LISTED_TIPS)
+                    .map(|&other| other.clone())
+                    .collect::<Vec<_>>(),
+                others.len() as u64,
+            )
+        });
         (
-            projection.latest(skill_set_id).cloned(),
+            history.latest().cloned(),
             base.as_ref()
                 .and_then(|base| projection.revisions.get(base))
                 .map(|revision| revision.number),
+            split,
         )
     };
     let worker = inner.clone();
@@ -285,6 +320,19 @@ pub async fn sharing(inner: &Arc<Inner>, skill_set_id: &str) -> Result<SharingVi
     let edits = assessment
         .as_ref()
         .map_or(0, |assessment| assessment.edits.len() as u64);
+    let split = split.map(|(from_number, others, other_count)| SplitView {
+        from_number,
+        others: others
+            .into_iter()
+            .map(|other| RevisionRef {
+                publisher: label(&other.revision.author),
+                revision_id: other.id,
+                number: other.number,
+                sent_at: other.revision.sent_at,
+            })
+            .collect(),
+        other_count,
+    });
     let state = match (&latest, mapped) {
         (None, _) => "private",
         (Some(_), true) => "shared",
@@ -315,6 +363,7 @@ pub async fn sharing(inner: &Arc<Inner>, skill_set_id: &str) -> Result<SharingVi
         }),
         incoming,
         edits,
+        split,
     })
 }
 
@@ -353,6 +402,9 @@ pub struct RevisionView {
     pub file_count: u64,
     pub latest: bool,
     pub base: bool,
+    /// For a revision off the latest revision's line: `other` (a tip other than the latest),
+    /// `merged` (closed by a later revision) or `side` (earlier on a branch).
+    pub branch: Option<&'static str>,
 }
 
 /// The revisions tab.
@@ -380,26 +432,39 @@ pub async fn revisions(
             .map_err(|error| storage_error(&error))
     })
     .await?;
-    let listed: Vec<crate::revision::Projected> = {
+    let (listed, latest_id): (Vec<(crate::revision::Projected, Option<&'static str>)>, _) = {
         let projection = inner
             .projection
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        projection.of(skill_set_id).into_iter().cloned().collect()
+        let history = projection.history(skill_set_id);
+        (
+            projection
+                .of(skill_set_id)
+                .into_iter()
+                .map(|revision| {
+                    (
+                        revision.clone(),
+                        history.branch(&revision.id).map(|branch| branch.as_str()),
+                    )
+                })
+                .collect(),
+            history.latest().map(|latest| latest.id.clone()),
+        )
     };
     let names = names(inner).await;
     let total = listed.len();
     let revisions = listed
         .into_iter()
         .take(MAX_LISTED_REVISIONS)
-        .enumerate()
-        .map(|(index, revision)| {
+        .map(|(revision, branch)| {
             let key = crate::folder::codec::hex(&revision.revision.author);
             RevisionView {
                 publisher: names.label(&key),
                 publisher_key: key,
                 base: base.as_deref() == Some(revision.id.as_str()),
-                latest: index == 0,
+                latest: latest_id.as_deref() == Some(revision.id.as_str()),
+                branch,
                 number: revision.number,
                 parent_id: revision.parent,
                 sent_at: revision.revision.sent_at,

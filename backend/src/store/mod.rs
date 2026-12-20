@@ -88,6 +88,8 @@ pub struct SkillSetSummary {
     pub incoming: Option<&'static str>,
     /// The mapped folder differs from the revision it is based on.
     pub edited: bool,
+    /// The shared history has more than one tip.
+    pub split: bool,
 }
 
 /// The open database.
@@ -135,6 +137,7 @@ impl Store {
                 joining: false,
                 incoming: None,
                 edited: false,
+                split: false,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

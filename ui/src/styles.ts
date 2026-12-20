@@ -47,6 +47,7 @@ export const PACKAGE_STYLES = `
   .revision { padding: .5rem 0; border-bottom: 1px solid var(--cloudless-color-border); }
   .revision-head { display: flex; align-items: center; gap: .4rem; }
   .revision-summary { margin-top: .2rem; overflow-wrap: anywhere; }
+  .revision.is-branch { margin-left: 1.6rem; padding-left: .6rem; border-left: 2px dashed var(--cloudless-color-border); opacity: .85; }
   .revision-meta { margin-top: .2rem; color: var(--cloudless-color-text-muted); font-size: .8rem; }
   .skill-set-status { margin-top: .1rem; color: var(--cloudless-color-text-muted); font-size: .85rem; overflow-wrap: anywhere; }
 

@@ -118,6 +118,7 @@ async fn preview_then_create_a_private_skill_set_from_a_folder_with_content() {
             "joining": false,
             "incoming": null,
             "edited": false,
+            "split": false,
         }])
     );
 

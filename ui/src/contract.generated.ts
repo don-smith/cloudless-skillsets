@@ -1,5 +1,7 @@
 // Generated from ui-contract.json by cloudless-contract-types. Do not edit.
 
+export type Branch = "other" | "merged" | "side";
+
 export type Change = "added" | "modified" | "removed" | "mode";
 
 export type EditsToken = string;
@@ -148,6 +150,7 @@ export type ReviewFile = {
 
 export type Revision = {
   readonly "base": boolean;
+  readonly "branch": Branch | null;
   readonly "changesScripts": boolean;
   readonly "fileCount": number;
   readonly "latest": boolean;
@@ -178,6 +181,7 @@ export type Sharing = {
   readonly "latest": RevisionRef | null;
   readonly "onLatest": boolean;
   readonly "publication": Publication | null;
+  readonly "split": Split | null;
   readonly "state": SharingState;
 };
 
@@ -219,6 +223,13 @@ export type SkillSetSummary = {
   readonly "problem": FolderProblem | null;
   readonly "revision": number | null;
   readonly "sharing": SharingState;
+  readonly "split": boolean;
+};
+
+export type Split = {
+  readonly "fromNumber": number | null;
+  readonly "otherCount": number;
+  readonly "others": readonly RevisionRef[];
 };
 
 export type UiState = {

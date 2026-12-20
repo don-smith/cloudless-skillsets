@@ -5,11 +5,12 @@
 //! the same revisions with the same numbers. A record that cannot be shown yet (unknown author,
 //! missing parent) stays an input and is evaluated again on the next rebuild.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cloudless_package_sdk::capabilities::principals::{AuthorResolution, PrincipalKind};
 
 use super::codec::{CodecError, PURPOSE, Revision};
+use super::graph::History;
 use crate::folder::codec::hex;
 use crate::scripts::is_script;
 
@@ -173,28 +174,29 @@ impl Projection {
         found
     }
 
-    /// The latest revision of a skill set: the greatest `(order_key, record_id)`. Phase 5 makes
-    /// this the greatest tip.
+    /// The latest revision of a skill set: its tip with the greatest `(order_key, record_id)`
+    /// (see [`History`]).
     #[must_use]
     pub fn latest(&self, skill_set_id: &str) -> Option<&Projected> {
-        self.revisions
-            .values()
-            .filter(|revision| revision.skill_set_id == skill_set_id)
-            .max_by(|a, b| (&a.order, &a.id).cmp(&(&b.order, &b.id)))
+        History::of(self, skill_set_id).latest()
+    }
+
+    /// The history of one skill set: its tips, latest revision and branches.
+    #[must_use]
+    pub fn history(&self, skill_set_id: &str) -> History<'_> {
+        History::of(self, skill_set_id)
     }
 
     /// The latest revision of every shared skill set, by skill set ID.
     #[must_use]
     pub fn latest_by_skill_set(&self) -> BTreeMap<&str, &Projected> {
-        let mut latest: BTreeMap<&str, &Projected> = BTreeMap::new();
-        for revision in self.revisions.values() {
-            let entry = latest
-                .entry(revision.skill_set_id.as_str())
-                .or_insert(revision);
-            if (&revision.order, &revision.id) > (&entry.order, &entry.id) {
-                *entry = revision;
-            }
-        }
-        latest
+        let ids: BTreeSet<&str> = self
+            .revisions
+            .values()
+            .map(|revision| revision.skill_set_id.as_str())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| self.latest(id).map(|latest| (id, latest)))
+            .collect()
     }
 }

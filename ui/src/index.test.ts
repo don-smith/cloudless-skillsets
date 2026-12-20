@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import type { IncomingReview, PackageContract, Preview, Review, Revision, Sharing, SkillSetDetail, SkillSetSummary, UiState } from "./contract.generated";
 import { mount } from "./index";
 import { renderMarkdown, safeLink } from "./markdown";
+import { splitText } from "./text";
 
 const LIST = "skillsets.list";
 const CHANGED = "skillsets.changed";
@@ -32,6 +33,7 @@ const MYFLOW: SkillSetSummary = {
   joining: false,
   incoming: null,
   edited: false,
+  split: false,
 };
 const DESIGN: SkillSetSummary = {
   id: "fedcba9876543210fedcba9876543210",
@@ -44,6 +46,7 @@ const DESIGN: SkillSetSummary = {
   joining: false,
   incoming: null,
   edited: false,
+  split: false,
 };
 
 const PRIVATE: Sharing = {
@@ -57,6 +60,7 @@ const PRIVATE: Sharing = {
   join: null,
   incoming: null,
   edits: 0,
+  split: null,
 };
 const R1 = "1".repeat(64);
 const R2 = "2".repeat(64);
@@ -587,12 +591,12 @@ describe("Sharing", () => {
     {
       revisionId: R2, number: 2, parentId: R1, publisher: "Ana", publisherKey: "a".repeat(64),
       sentAt: LATEST.sentAt, summary: "Clearer README", changesScripts: false, signed: true, fileCount: 4,
-      latest: true, base: true,
+      latest: true, base: true, branch: null,
     },
     {
       revisionId: R1, number: 1, parentId: null, publisher: "Ben", publisherKey: "b".repeat(64),
       sentAt: LATEST.sentAt - 60_000, summary: "", changesScripts: true, signed: true, fileCount: 3,
-      latest: false, base: false,
+      latest: false, base: false, branch: null,
     },
   ];
 
@@ -1022,5 +1026,136 @@ describe("Incoming revisions", () => {
     expect(root.querySelector('[aria-label="Publish"] h2')?.textContent).toBe("Publish revision 3 of MyFlow");
 
     await unmount();
+  });
+});
+
+describe("Split history", () => {
+  const R3 = "3".repeat(64);
+  const BEN = { revisionId: R3, number: 2, sentAt: LATEST.sentAt + 60_000, publisher: "Ben" };
+  const split: Sharing = {
+    ...SHARED,
+    latest: BEN,
+    baseRevisionId: R3,
+    split: { fromNumber: 1, others: [LATEST], otherCount: 1 },
+  };
+  const revision = (id: string, number: number, publisher: string, more: Partial<Revision>): Revision => ({
+    revisionId: id, number, parentId: number === 1 ? null : R1, publisher, publisherKey: "a".repeat(64),
+    sentAt: LATEST.sentAt, summary: "", changesScripts: false, signed: true, fileCount: 3,
+    latest: false, base: false, branch: null, ...more,
+  });
+  const listed = { ...MYFLOW, sharing: "shared" as const, revision: 2, split: true };
+
+  it("says where the history split and who is the latest, with Compare and Publish on top", async () => {
+    const client = fakeClient({
+      list: () => ({ skillSets: [listed] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: split }),
+        "skillset.revisions": () => ({
+          revisions: [
+            revision(R3, 2, "Ben", { latest: true, base: true }),
+            revision(R2, 2, "Ana", { branch: "other" }),
+            revision(R1, 1, "Ana", {}),
+          ],
+          truncated: false,
+        }),
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedSplitRevision 2");
+    const note = root.querySelector<HTMLElement>(".message")!;
+    expect(note.textContent).toContain(
+      "The history split at revision 1. Ana and Ben both published revision 2 from it. Everyone sees Ben's as the latest; Ana's stays in the list. Publishing a new revision resolves the split.",
+    );
+
+    buttonNamed("Compare the two")!.click();
+    const items = [...root.querySelectorAll<HTMLElement>(".revision")];
+    expect(items.map((item) => item.classList.contains("is-branch"))).toEqual([false, true, false]);
+    expect(items[0]!.textContent).toContain("Revision 2LatestYour copy");
+    expect(items[1]!.textContent).toContain("Revision 2Other branch");
+
+    buttonNamed("Publish on top")!.click();
+    expect(root.querySelector('[aria-label="Publish"] h2')?.textContent).toBe("Publish revision 3 of MyFlow");
+    expect(root.querySelector('[aria-label="Publish"]')?.textContent).toContain(
+      "Based on revision 2 by Ben. Signed with your key and sent to everyone in the Workspace. This resolves the split with Ana's revision 2.",
+    );
+    buttonNamed("Cancel")!.click();
+
+    root.querySelector<HTMLButtonElement>(".message-close")!.click();
+    expect(root.querySelector(".message")).toBeNull();
+
+    await unmount();
+  });
+
+  it("offers no Publish on top while the copy is on the other branch", async () => {
+    const behind: Sharing = {
+      ...split,
+      baseRevisionId: R2,
+      onLatest: false,
+      incoming: {
+        state: "held", revision: BEN, summary: "", changesScripts: false, changed: 1, overlapping: [],
+        progress: null, present: 0, total: 0, errorCode: null, errorPath: null,
+      },
+      edits: 1,
+    };
+    const client = fakeClient({
+      list: () => ({ skillSets: [{ ...listed, incoming: "held" as const, edited: true }] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: behind }),
+        "skillset.revisions": () => ({ revisions: [], truncated: false }),
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedHeldSplitRevision 2");
+    const notes = [...root.querySelectorAll<HTMLElement>(".message")].map((note) => note.textContent ?? "");
+    expect(notes[0]).toContain("The history split at revision 1.");
+    expect(notes[1]).toContain("Revision 2 from Ben is waiting.");
+    expect(buttonNamed("Publish on top")).toBeUndefined();
+    expect(buttonNamed("Compare the two")).toBeDefined();
+
+    await unmount();
+  });
+
+  it("marks a closed branch as merged once someone publishes on top", async () => {
+    const client = fakeClient({
+      list: () => ({ skillSets: [{ ...listed, revision: 3, split: false }] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: SHARED }),
+        "skillset.revisions": () => ({
+          revisions: [
+            revision("4".repeat(64), 3, "Ben", { latest: true, base: true, parentId: R3 }),
+            revision(R3, 2, "Ben", {}),
+            revision(R2, 2, "Ana", { branch: "merged" }),
+            revision(R1, 1, "Ana", {}),
+          ],
+          truncated: false,
+        }),
+      },
+    });
+    const { root, unmount, openTab } = setup(client);
+    await settle();
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedRevision 3");
+    expect(root.querySelector(".message")).toBeNull();
+    openTab("Revisions");
+    const items = [...root.querySelectorAll<HTMLElement>(".revision")];
+    expect(items[2]!.classList.contains("is-branch")).toBe(true);
+    expect(items[2]!.textContent).toContain("Revision 2Merged branch");
+
+    await unmount();
+  });
+
+  it("words other splits, and more branches than one revision can close", () => {
+    const ana = LATEST;
+    const cy = { ...LATEST, revisionId: "5".repeat(64), number: 4, publisher: "Cy" };
+    expect(splitText({ fromNumber: 1, others: [ana], otherCount: 1 }, { ...BEN, publisher: "Ana" })).toBe(
+      "The history split at revision 1. Ana published revision 2 twice from it. Everyone sees the later one as the latest; the other stays in the list. Publishing a new revision resolves the split.",
+    );
+    expect(splitText({ fromNumber: 1, others: [cy, ana], otherCount: 2 }, { ...BEN, number: 3 })).toBe(
+      "The history split at revision 1. Cy and Ana published on 2 other branches. Everyone sees revision 3 by Ben as the latest; they stay in the list. Publishing a new revision resolves the split.",
+    );
+    expect(splitText({ fromNumber: null, others: [ana], otherCount: 17 }, BEN)).toBe(
+      "The history split. Ana published on 17 other branches. Everyone sees revision 2 by Ben as the latest; they stay in the list. Publishing a new revision closes the 16 newest branches; publish again to close the rest.",
+    );
   });
 });

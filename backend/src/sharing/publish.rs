@@ -295,7 +295,14 @@ pub fn capture(
     if let Some(problem) = mapping.problem {
         return Err(refuse(FOLDER_PROBLEM, json!({ "problem": problem })));
     }
-    let latest = inner.latest(skill_set_id);
+    let (latest, closes) = {
+        let projection = inner
+            .projection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let history = projection.history(skill_set_id);
+        (history.latest().cloned(), history.closes())
+    };
     let parent = match (kind, &latest) {
         (Kind::Share, Some(_)) => return Err(refuse(ALREADY_SHARED, json!({}))),
         (Kind::Share, None) => None,
@@ -375,6 +382,8 @@ pub fn capture(
         name: manifest.name,
         summary,
         parent: parent.map(|parent| parent.id),
+        // Publishing on the latest closes every other tip known here (up to 16).
+        closes,
         nonce,
         sent_at: u64::try_from(
             std::time::SystemTime::now()
@@ -554,7 +563,11 @@ fn build(
             None => None,
             Some(parent) => Some(parse_hash(parent).ok_or_else(invalid)?),
         },
-        closes: Vec::new(),
+        closes: capture
+            .closes
+            .iter()
+            .map(|close| parse_hash(close).ok_or_else(invalid))
+            .collect::<Result<_, _>>()?,
         name: capture.name.clone(),
         summary: capture.summary.clone(),
         files,

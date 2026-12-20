@@ -21,6 +21,8 @@ Sharing needs the Workspace's key for skill set content. The person who created 
 
 You can publish only once the latest revision is applied.
 
+Two people working offline can both publish from the same revision, and the history splits. Every computer chooses the same latest revision: of the revisions nothing builds on or closes (the tips), the one with the greatest Order Key. The page shows a **Split** badge and a message that names both publishers, and the Revisions tab shows the other branch indented. The other tip never changes your files: if your copy is based on it, the latest revision comes in like any other (held, waiting for acknowledgement or applied). Anyone on the latest revision can publish on top of it, which closes every other tip they know of and resolves the split. One revision closes at most 16 other tips, the newest ones; if there are more, the rest stay listed until someone publishes again. There is no merge: people agree on the result and edit the folder.
+
 The revision record format is in [`backend/REVISION_FORMAT.md`](backend/REVISION_FORMAT.md).
 
 The page lists skill sets on the left. The selected skill set is on the right, with a status line, messages, and the README, Files, Revisions and Settings tabs:

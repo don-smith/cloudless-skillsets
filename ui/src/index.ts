@@ -35,6 +35,7 @@ import {
   overwriteText,
   plural,
   refusalText,
+  splitText,
 } from "./text";
 
 type Requests = PackageContract["requests"];
@@ -281,6 +282,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
     else if (skillSet.incoming === "needs_ack") badge("Scripts", "badge--warn");
     else if (skillSet.incoming === "failed") badge("Not applied", "badge--warn");
     else if (skillSet.incoming === "applying") badge("Applying", "badge--muted");
+    if (skillSet.split) badge("Split", "badge--warn");
     if (skillSet.edited && skillSet.incoming !== "held") badge("Edited", "badge--muted");
     if (skillSet.revision !== null) badge(`Revision ${skillSet.revision}`, "badge--muted");
     return row;
@@ -636,6 +638,16 @@ export function mount(context: PackageMountContext): PackageUnmount {
     return null;
   };
 
+  /** What publishing on the latest does to a split. */
+  const resolvesText = (split: Sharing["split"]): string => {
+    const other = split?.others[0];
+    if (split === null || other === undefined) return "";
+    if (split.otherCount === 1) return ` This resolves the split with ${other.publisher}'s revision ${other.number}.`;
+    return split.otherCount > 16
+      ? ` This closes the 16 newest of the ${split.otherCount} other branches.`
+      : ` This resolves the split with ${split.otherCount} other branches.`;
+  };
+
   const renderDialog = (selected: SkillSetDetail | null): void => {
     dialogPanel.replaceChildren();
     if (dialog === null || selected === null || sharing === null) return;
@@ -671,7 +683,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
         element(
           "p",
           "cloudless-help",
-          `${latest === null ? "" : `Based on ${revisionByline(latest)}. `}Signed with your key and sent to everyone in the Workspace.`,
+          `${latest === null ? "" : `Based on ${revisionByline(latest)}. `}Signed with your key and sent to everyone in the Workspace.${resolvesText(sharing.split)}`,
         ),
       );
       const field = element("label", "cloudless-field", "Summary");
@@ -810,11 +822,13 @@ export function mount(context: PackageMountContext): PackageUnmount {
     const numbers = new Map(revisions.revisions.map((revision) => [revision.revisionId, revision.number]));
     const listing = element("ol", "revision-list");
     for (const revision of revisions.revisions) {
-      const item = element("li", "revision");
+      const item = element("li", revision.branch === null ? "revision" : "revision is-branch");
       item.dataset.revision = String(revision.number);
       const head = element("div", "revision-head");
       head.append(element("strong", "", `Revision ${revision.number}`));
       if (revision.latest) head.append(element("span", "badge badge--muted", "Latest"));
+      if (revision.branch === "other") head.append(element("span", "badge badge--muted", "Other branch"));
+      else if (revision.branch === "merged") head.append(element("span", "badge badge--muted", "Merged branch"));
       if (revision.base) head.append(element("span", "badge badge--muted", "Your copy"));
       item.append(head);
       if (revision.summary !== "") item.append(element("p", "revision-summary", revision.summary));
@@ -950,6 +964,32 @@ export function mount(context: PackageMountContext): PackageUnmount {
     joinPanel.append(actions);
   };
 
+  /** The history split: the latest revision, the other tips, and how to resolve it. */
+  const renderSplitMessage = (
+    selected: SkillSetDetail,
+    stateMessage: (key: string, text: string, tone: "info" | "warning", actions?: readonly HTMLElement[]) => void,
+  ): void => {
+    const split = sharing?.split ?? null;
+    const latest = sharing?.latest ?? null;
+    if (sharing === null || split === null || latest === null || sharing.state !== "shared") return;
+    const actions: HTMLElement[] = [button(split.otherCount === 1 ? "Compare the two" : "Compare them", () => {
+      tab = "revisions";
+      render();
+    })];
+    const publish = sharing.onLatest ? sharingAction(selected) : null;
+    if (publish !== null) {
+      publish.textContent = "Publish on top";
+      publish.className = "cloudless-control";
+      actions.push(publish);
+    }
+    stateMessage(
+      `split:${latest.revisionId}:${split.others.map((other) => other.revisionId).join(",")}`,
+      splitText(split, latest),
+      "warning",
+      actions,
+    );
+  };
+
   const renderSharingMessages = (
     selected: SkillSetDetail,
     stateMessage: (key: string, text: string, tone: "info" | "warning", actions?: readonly HTMLElement[]) => void,
@@ -991,6 +1031,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
       );
       return;
     }
+    renderSplitMessage(selected, stateMessage);
     const incoming = sharing.incoming;
     const folder = selected.folder ?? "";
     if (incoming !== null) {

@@ -56,6 +56,10 @@ pub struct Capture {
     pub summary: String,
     /// The parent record ID; `None` when sharing.
     pub parent: Option<String>,
+    /// The other tips this revision closes, ascending (at most 16). Absent in intents captured
+    /// before splits were detected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closes: Vec<String>,
     /// 16 random bytes, lowercase hexadecimal.
     pub nonce: String,
     pub sent_at: u64,

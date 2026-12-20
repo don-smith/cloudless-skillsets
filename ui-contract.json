@@ -52,7 +52,8 @@
         "revision",
         "joining",
         "incoming",
-        "edited"
+        "edited",
+        "split"
       ],
       "properties": {
         "id": {
@@ -117,6 +118,9 @@
           ]
         },
         "edited": {
+          "type": "boolean"
+        },
+        "split": {
           "type": "boolean"
         }
       }
@@ -641,7 +645,8 @@
         "publication",
         "join",
         "incoming",
-        "edits"
+        "edits",
+        "split"
       ],
       "properties": {
         "state": {
@@ -719,6 +724,16 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "split": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/split"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -737,7 +752,8 @@
         "signed",
         "fileCount",
         "latest",
-        "base"
+        "base",
+        "branch"
       ],
       "properties": {
         "revisionId": {
@@ -790,6 +806,16 @@
         },
         "base": {
           "type": "boolean"
+        },
+        "branch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/branch"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -1164,6 +1190,49 @@
           }
         }
       }
+    },
+    "split": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fromNumber",
+        "others",
+        "otherCount"
+      ],
+      "properties": {
+        "fromNumber": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "others": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/revisionRef"
+          }
+        },
+        "otherCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "branch": {
+      "type": "string",
+      "enum": [
+        "other",
+        "merged",
+        "side"
+      ]
     }
   },
   "requests": {

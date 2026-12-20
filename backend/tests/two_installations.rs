@@ -1,6 +1,8 @@
 //! Two Installations in one scripted Workspace (plan decision D5): A shares and publishes, B
 //! sees the skill set, joins it into an empty folder and gets the files with their executable
-//! flags, and publishing from a stale base is refused.
+//! flags, and publishing from a stale base is refused; incoming revisions are held, wait for
+//! acknowledgement or apply; and a split made offline is seen the same way on both and resolved
+//! by publishing on top.
 
 mod support;
 
@@ -731,6 +733,182 @@ async fn local_edits_hold_a_revision_until_overwritten() {
     .await
     .unwrap();
     b.until(&id, "B's publish", idle).await;
+
+    a.harness.dispose().await.unwrap();
+    b.harness.dispose().await.unwrap();
+}
+
+// ----- split history (Phase 5) -----
+
+/// The revisions of a skill set as `node` lists them, newest first.
+async fn revisions(node: &mut Node, id: &str) -> Vec<Value> {
+    node.request("skillset.revisions", json!({ "skillSetId": id }))
+        .await
+        .unwrap()["revisions"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// Publishes what `node`'s folder holds, without delivering anything to anyone.
+async fn publish_offline(node: &mut Node, id: &str, summary: &str) {
+    node.request(
+        "skillset.publish",
+        json!({ "skillSetId": id, "summary": summary }),
+    )
+    .await
+    .unwrap();
+    node.until(id, "the publish", idle).await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_split_is_seen_the_same_way_on_both_and_publishing_on_top_resolves_it() {
+    use base64::Engine as _;
+    use cloudless_generated_package_backend::revision::Revision;
+
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let (mut a, mut b, id, a_folder, b_folder) = shared_and_joined(dir.path(), &world).await;
+    let original_readme = std::fs::read_to_string(a_folder.join("README.md")).unwrap();
+
+    // Both publish revision 2 from revision 1 before either hears of the other's.
+    std::fs::write(a_folder.join("README.md"), "# Kit\n\nAna's.\n").unwrap();
+    publish_offline(&mut a, &id, "Ana's README").await;
+    std::fs::write(b_folder.join("docs.md"), "Ben's docs\n").unwrap();
+    publish_offline(&mut b, &id, "Ben's docs").await;
+    // Ana keeps working on her copy.
+    std::fs::write(a_folder.join("extra.md"), "more\n").unwrap();
+    a.sync(&world).await;
+    b.sync(&world).await;
+
+    // Ben's has the greater Order Key, so both choose it as the latest and show Ana's as the
+    // other branch.
+    let split = |got: &Value| {
+        got["sharing"]["latest"]["publisher"] == "Ben" && !got["sharing"]["split"].is_null()
+    };
+    let mut ana_revision = String::new();
+    for node in [&mut a, &mut b] {
+        let got = node.until(&id, "the split", split).await;
+        assert_eq!(got["sharing"]["latest"]["number"], 2);
+        let shown = &got["sharing"]["split"];
+        assert_eq!(shown["fromNumber"], 1);
+        assert_eq!(shown["otherCount"], 1);
+        assert_eq!(shown["others"][0]["publisher"], "Ana");
+        assert_eq!(shown["others"][0]["number"], 2);
+        ana_revision = shown["others"][0]["revisionId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(list(node).await[0]["split"], true);
+        let listed = revisions(node, &id).await;
+        assert_eq!(listed.len(), 3);
+        let ben = listed.iter().find(|r| r["publisher"] == "Ben").unwrap();
+        let ana = listed
+            .iter()
+            .find(|r| r["publisher"] == "Ana" && r["number"] == 2);
+        let ana = ana.unwrap();
+        assert_eq!(
+            (ben["latest"].clone(), ben["branch"].clone()),
+            (json!(true), Value::Null)
+        );
+        assert_eq!(
+            (ana["latest"].clone(), ana["branch"].clone()),
+            (json!(false), json!("other"))
+        );
+    }
+
+    // Ben is on the latest. Ana's copy is based on the other tip and has an edit, so Ben's
+    // revision is held there and her files do not change.
+    let ben_view = b.get(&id).await;
+    assert_eq!(ben_view["sharing"]["onLatest"], true);
+    assert!(ben_view["sharing"]["incoming"].is_null());
+    let ana_view = a
+        .until(&id, "Ben's revision held on A", |got| {
+            got["sharing"]["incoming"]["state"] == "held"
+        })
+        .await;
+    assert_eq!(ana_view["sharing"]["baseRevisionId"], ana_revision.as_str());
+    assert_eq!(ana_view["sharing"]["onLatest"], false);
+    assert_eq!(
+        std::fs::read_to_string(a_folder.join("README.md")).unwrap(),
+        "# Kit\n\nAna's.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(a_folder.join("docs.md")).unwrap(),
+        "docs\n"
+    );
+    assert_eq!(
+        a.request(
+            "skillset.publish",
+            json!({ "skillSetId": id, "summary": "On my branch" })
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        "skillsets.not_on_latest"
+    );
+
+    // Ben publishes revision 3 on the latest: it closes Ana's tip.
+    std::fs::write(b_folder.join("guide.md"), "guide\n").unwrap();
+    publish_offline(&mut b, &id, "Add a guide").await;
+    let records = world.records.lock().unwrap().clone();
+    let canonical = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(records.last().unwrap()["canonical"].as_str().unwrap())
+        .unwrap();
+    let three = Revision::decode(&canonical).unwrap();
+    let closes: Vec<String> = three
+        .closes
+        .iter()
+        .map(|close| close.iter().map(|byte| format!("{byte:02x}")).collect())
+        .collect();
+    assert_eq!(closes, vec![ana_revision.clone()]);
+    a.sync(&world).await;
+    b.sync(&world).await;
+
+    for node in [&mut a, &mut b] {
+        let got = node
+            .until(&id, "the split resolved", |got| {
+                got["sharing"]["latest"]["number"] == 3 && got["sharing"]["split"].is_null()
+            })
+            .await;
+        assert_eq!(got["sharing"]["latest"]["publisher"], "Ben");
+        assert_eq!(list(node).await[0]["split"], false);
+        let listed = revisions(node, &id).await;
+        let ana = listed
+            .iter()
+            .find(|r| r["revisionId"] == ana_revision.as_str())
+            .unwrap();
+        assert_eq!(ana["branch"], "merged");
+        assert_eq!(listed[0]["latest"], true);
+    }
+
+    // Ana is still held, now toward revision 3. Once her edit is gone, the policy applies
+    // revision 3 to her copy, from her branch's files.
+    a.until(&id, "revision 3 held on A", |got| {
+        got["sharing"]["incoming"]["state"] == "held"
+            && got["sharing"]["incoming"]["revision"]["number"] == 3
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(a_folder.join("README.md")).unwrap(),
+        "# Kit\n\nAna's.\n"
+    );
+    std::fs::remove_file(a_folder.join("extra.md")).unwrap();
+    a.until(&id, "A on revision 3", on(3)).await;
+    assert_eq!(
+        std::fs::read_to_string(a_folder.join("README.md")).unwrap(),
+        original_readme
+    );
+    assert_eq!(
+        std::fs::read_to_string(a_folder.join("docs.md")).unwrap(),
+        "Ben's docs\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(a_folder.join("guide.md")).unwrap(),
+        "guide\n"
+    );
+    b.until(&id, "B on revision 3", on(3)).await;
 
     a.harness.dispose().await.unwrap();
     b.harness.dispose().await.unwrap();
