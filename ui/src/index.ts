@@ -5,6 +5,7 @@ import {
   describePackageError,
   installPackageUiKit,
   isAbortError,
+  isPackageRequestError,
   typedPackageClient,
   type PackageMountContext,
   type PackageSubscription,
@@ -25,13 +26,18 @@ import type {
 import { renderMarkdown } from "./markdown";
 import { PACKAGE_STYLES } from "./styles";
 import {
+  MANIFEST_EXAMPLE,
+  MANIFEST_FIX_HINT,
   MANIFEST_PROBLEM_TEXT,
+  descriptionProblem,
   folderProblemText,
   formatSize,
   formatTime,
+  hasManifestFileProblem,
   incomingChangeText,
   joinProgressText,
   localChangeText,
+  nameProblem,
   overwriteText,
   pathExistsText,
   plural,
@@ -95,6 +101,9 @@ type AddState = {
   path: string;
   preview: Preview | null;
   confirmGit: boolean;
+  /** The name and description for the skillset.json Cloudless creates, when the folder has none. */
+  name: string;
+  description: string;
   busy: boolean;
   error: string;
 };
@@ -545,7 +554,9 @@ export function mount(context: PackageMountContext): PackageUnmount {
       element(
         "p",
         "cloudless-help",
-        "Choose a folder on this computer. It may already hold content. It needs a skillset.json with a name, and a README.md, at the top. The skill set stays private to you.",
+        state.skillSetId === null
+          ? "Choose a folder on this computer. It may already hold content. If it has no skillset.json at the top, Cloudless creates one with the name you give. The skill set stays private to you."
+          : "Choose a folder on this computer. It may already hold content. It needs a skillset.json with a name, and a README.md, at the top. The skill set stays private to you.",
       ),
     );
     const chooseRow = element("div", "add-row");
@@ -583,6 +594,8 @@ export function mount(context: PackageMountContext): PackageUnmount {
       addPanel.append(error);
     }
     const found = state.preview;
+    // A new skill set from a folder that lacks only its skillset.json: Cloudless writes it.
+    const offer = state.skillSetId === null ? found?.newManifest ?? null : null;
     if (found !== null) {
       const summary = element("div", "preview");
       summary.setAttribute("aria-label", "Preview");
@@ -594,10 +607,17 @@ export function mount(context: PackageMountContext): PackageUnmount {
         "cloudless-help",
         `${plural(found.files, "file")} · ${plural(found.scripts, "script")} · ${plural(found.skills, "skill")} · ${plural(found.possibleSecrets, "possible secret")} · ${formatSize(found.bytes)}`,
       ));
-      if (found.problems.length > 0) {
+      if (offer !== null) {
+        summary.append(element("p", "", "This folder has no skillset.json yet."), ...namingFields(state, offer.writesReadme, () => sync()));
+      } else if (found.problems.length > 0) {
         const problems = element("ul", "preview-problems");
         for (const problem of found.problems) problems.append(element("li", "", MANIFEST_PROBLEM_TEXT[problem]));
         summary.append(element("p", "preview-refusal", "This folder is not a skill set yet:"), problems);
+        if (hasManifestFileProblem(found.problems)) {
+          const hint = element("p", "cloudless-help preview-hint", `${MANIFEST_FIX_HINT} `);
+          hint.append(element("code", "", MANIFEST_EXAMPLE));
+          summary.append(hint);
+        }
       }
       if (found.gitRoot !== null) {
         const warning = element("label", "git-warning");
@@ -615,9 +635,68 @@ export function mount(context: PackageMountContext): PackageUnmount {
     }
     const actions = element("div", "add-row");
     const create = button(state.skillSetId === null ? "Add skill set" : "Map folder", () => void createSkillSet());
-    create.disabled = state.busy || found === null || !found.ready || (found.gitRoot !== null && !state.confirmGit);
-    actions.append(button("Cancel", () => closeAdd()), create);
+    // A disabled button always says why, next to it.
+    const reason = element("p", "cloudless-help add-reason");
+    reason.id = "add-reason";
+    reason.setAttribute("aria-live", "polite");
+    const sync = () => {
+      const why = addBlocked(state);
+      create.disabled = why !== "";
+      reason.textContent = why;
+      reason.hidden = why === "";
+      if (why === "") create.removeAttribute("aria-describedby");
+      else create.setAttribute("aria-describedby", reason.id);
+    };
+    sync();
+    actions.append(button("Cancel", () => closeAdd()), create, reason);
     addPanel.append(actions);
+  };
+
+  /** The Name and Description fields for the skillset.json Cloudless creates, and what it writes. */
+  const namingFields = (state: AddState, writesReadme: boolean, changed: () => void): HTMLElement[] => {
+    const nameField = element("label", "cloudless-field", "Name");
+    const name = element("input", "cloudless-input add-name");
+    name.type = "text";
+    name.value = state.name;
+    name.required = true;
+    name.setAttribute("aria-label", "Name");
+    name.addEventListener("input", () => {
+      state.name = name.value;
+      changed();
+    });
+    nameField.append(name);
+    const descriptionField = element("label", "cloudless-field", "Description (optional)");
+    const description = element("textarea", "cloudless-input add-description");
+    description.rows = 3;
+    description.value = state.description;
+    description.setAttribute("aria-label", "Description");
+    description.addEventListener("input", () => {
+      state.description = description.value;
+      changed();
+    });
+    descriptionField.append(description);
+    const explain = writesReadme
+      ? "Cloudless will create skillset.json in this folder with this name. The folder has no README.md either, so Cloudless will also create a short one: a heading with the name, then the description."
+      : "Cloudless will create skillset.json in this folder with this name.";
+    return [nameField, descriptionField, element("p", "cloudless-help add-explain", explain)];
+  };
+
+  /** Why the Add (or Map) button cannot be used now, or "" when it can. */
+  const addBlocked = (state: AddState): string => {
+    const found = state.preview;
+    if (found === null) return state.busy ? "Checking the folder…" : "Preview the folder first.";
+    if (state.busy) return state.skillSetId === null ? "Adding the skill set…" : "Mapping the folder…";
+    const offer = state.skillSetId === null ? found.newManifest : null;
+    if (offer !== null) {
+      const problem = nameProblem(state.name) ?? descriptionProblem(state.description);
+      if (problem !== null) return problem;
+    } else if (!found.ready) {
+      return hasManifestFileProblem(found.problems)
+        ? "Fix skillset.json as described above, then Preview again."
+        : "Fix the problems above, then Preview again.";
+    }
+    if (found.gitRoot !== null && !state.confirmGit) return "Confirm the git working tree warning above first.";
+    return "";
   };
 
   // ----- sharing -----
@@ -1320,7 +1399,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
   function openAdd(skillSetId: string | null, path: string): void {
     joining = null;
     dialog = null;
-    adding = { skillSetId, path, preview: null, confirmGit: false, busy: false, error: "" };
+    adding = { skillSetId, path, preview: null, confirmGit: false, name: "", description: "", busy: false, error: "" };
     confirmingUnmap = false;
     render();
     addPanel.querySelector<HTMLInputElement>("input.cloudless-input")?.focus();
@@ -1351,6 +1430,8 @@ export function mount(context: PackageMountContext): PackageUnmount {
       if (adding !== state) return;
       state.preview = answer.preview;
       state.path = answer.preview.folder;
+      state.name = answer.preview.newManifest?.suggestedName ?? "";
+      state.description = "";
     } catch (error) {
       if (unmounted || isAbortError(error) || adding !== state) return;
       state.error = refusalText(error, describePackageError(error));
@@ -1367,9 +1448,12 @@ export function mount(context: PackageMountContext): PackageUnmount {
     state.error = "";
     render();
     try {
-      const payload = state.skillSetId === null
-        ? { path: found.folder, confirmGit: state.confirmGit }
-        : { path: found.folder, confirmGit: state.confirmGit, skillSetId: state.skillSetId };
+      const description = state.description.trim();
+      const payload = state.skillSetId !== null
+        ? { path: found.folder, confirmGit: state.confirmGit, skillSetId: state.skillSetId }
+        : found.newManifest !== null
+          ? { path: found.folder, confirmGit: state.confirmGit, name: state.name, ...(description === "" ? {} : { description }) }
+          : { path: found.folder, confirmGit: state.confirmGit };
       const created = await client.request("skillset.create", payload, { signal: pending.signal });
       if (adding !== state) return;
       adding = null;
@@ -1382,6 +1466,8 @@ export function mount(context: PackageMountContext): PackageUnmount {
       if (unmounted || isAbortError(error) || adding !== state) return;
       state.busy = false;
       state.error = refusalText(error, describePackageError(error));
+      // A file appeared since the preview: what it showed no longer holds.
+      if (isPackageRequestError(error) && error.packageError?.code === "skillsets.file_exists") state.preview = null;
       render();
     }
   }

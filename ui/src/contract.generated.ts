@@ -97,6 +97,10 @@ export type Preview = {
   readonly "folder": FolderPath;
   readonly "gitRoot": string | null;
   readonly "name": string | null;
+  readonly "newManifest": {
+    readonly "suggestedName": string;
+    readonly "writesReadme": boolean;
+  } | null;
   readonly "possibleSecrets": number;
   readonly "problems": readonly ManifestProblem[];
   readonly "ready": boolean;
@@ -257,6 +261,8 @@ export type PackageContract = {
       }; readonly response: Record<string, never> };
     readonly "skillset.create": { readonly request: {
         readonly "confirmGit"?: boolean;
+        readonly "description"?: string;
+        readonly "name"?: string;
         readonly "path": FolderPath;
         readonly "skillSetId"?: SkillSetId;
       }; readonly response: {

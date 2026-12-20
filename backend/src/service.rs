@@ -2,7 +2,7 @@
 //! and describe it. Everything here blocks; call it on the blocking pool.
 
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -30,6 +30,11 @@ pub const MAX_LISTING_BYTES: usize = 640 * 1024;
 pub const MAPPING_REFUSED: &str = "skillsets.mapping_refused";
 /// The folder is not a valid skill set. Details: `problems`, the manifest problem codes.
 pub const MANIFEST_INVALID: &str = "skillsets.manifest_invalid";
+/// A file Cloudless was about to create is in the folder already, so it wrote nothing over it.
+/// Details: `path`, relative to the folder.
+pub const FILE_EXISTS: &str = "skillsets.file_exists";
+/// Cloudless could not write a new file into the folder. Retryable. Details: `path`.
+pub const WRITE_FAILED: &str = "skillsets.write_failed";
 /// This Installation does not know the skill set.
 pub const NOT_FOUND: &str = "skillsets.not_found";
 /// The skill set is mapped already.
@@ -270,6 +275,97 @@ pub struct Preview {
     pub bytes: u64,
     pub skills: u64,
     pub truncated: bool,
+    /// What Cloudless can write when the folder lacks only a `skillset.json` (and perhaps a
+    /// `README.md`). `None` when the folder has one, or has other problems.
+    pub new_manifest: Option<NewManifest>,
+}
+
+/// The offer to create a `skillset.json` for a folder that has none.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewManifest {
+    /// The README's first `# ` heading, or the folder's name.
+    pub suggested_name: String,
+    /// Whether a short `README.md` is written too, because the folder has none.
+    pub writes_readme: bool,
+}
+
+/// The name and description a person gave for a new `skillset.json`.
+#[derive(Debug, Clone, Copy)]
+pub struct Naming<'a> {
+    pub name: &'a str,
+    pub description: Option<&'a str>,
+}
+
+/// Whether a folder whose manifest read found `problems` lacks only its `skillset.json`, and
+/// perhaps its `README.md`, with nothing else at either path. `Some(writes_readme)` when so.
+fn only_missing(root: &Path, problems: &[Problem]) -> Option<bool> {
+    let missing = |problem| problems.contains(&problem);
+    let only = problems
+        .iter()
+        .all(|problem| matches!(problem, Problem::ManifestMissing | Problem::ReadmeMissing));
+    if !only
+        || !missing(Problem::ManifestMissing)
+        || !manifest::is_absent(&root.join(manifest::MANIFEST))
+    {
+        return None;
+    }
+    let writes_readme = missing(Problem::ReadmeMissing);
+    if writes_readme && !manifest::is_absent(&root.join(manifest::README)) {
+        return None;
+    }
+    Some(writes_readme)
+}
+
+fn manifest_invalid(problems: &[Problem]) -> BackendError {
+    BackendError::new(
+        MANIFEST_INVALID,
+        false,
+        json!({ "problems": problem_codes(problems) }),
+    )
+}
+
+/// Creates `rel` in `root` with `bytes`, only when nothing is there.
+fn create_file(root: &Path, rel: &str, bytes: &[u8]) -> Result<(), BackendError> {
+    match codec::write_atomic(root, Path::new(rel), bytes, None, codec::Mode::Keep) {
+        Ok(_) => Ok(()),
+        Err(
+            codec::WriteRefused::Changed { .. }
+            | codec::WriteRefused::Symlink
+            | codec::WriteRefused::NotAFile,
+        ) => Err(BackendError::new(
+            FILE_EXISTS,
+            false,
+            json!({ "path": rel }),
+        )),
+        Err(_) => Err(BackendError::new(
+            WRITE_FAILED,
+            true,
+            json!({ "path": rel }),
+        )),
+    }
+}
+
+/// Writes the `skillset.json` for `naming`, and a short `README.md` when the folder has none.
+/// Neither ever replaces a file: each is written only when nothing is at its path. The README goes
+/// first, so a folder is never left with a manifest and no README.
+fn write_new_manifest(root: &Path, naming: Naming<'_>) -> Result<(), BackendError> {
+    let draft = manifest::draft(naming.name, naming.description)
+        .map_err(|problems| manifest_invalid(&problems))?;
+    if !manifest::is_absent(&root.join(manifest::MANIFEST)) {
+        return Err(BackendError::new(
+            FILE_EXISTS,
+            false,
+            json!({ "path": manifest::MANIFEST }),
+        ));
+    }
+    let readme = root.join(manifest::README);
+    if manifest::is_absent(&readme) {
+        create_file(root, manifest::README, draft.readme.as_bytes())?;
+    } else if !fs::symlink_metadata(&readme).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(manifest_invalid(&[Problem::ReadmeMissing]));
+    }
+    create_file(root, manifest::MANIFEST, &draft.manifest_bytes)
 }
 
 fn guard(store: &Mutex<Store>, data_directory: &Path, path: &str) -> Result<PathBuf, BackendError> {
@@ -312,6 +408,15 @@ pub fn preview(
         ),
         Err(problems) => (None, None, problem_codes(problems)),
     };
+    let new_manifest = match &inspection.manifest {
+        Err(problems) if !inspection.scan.truncated => {
+            only_missing(&root, problems).map(|writes_readme| NewManifest {
+                suggested_name: manifest::suggested_name(&root),
+                writes_readme,
+            })
+        }
+        _ => None,
+    };
     let mut problems = problems;
     if inspection.scan.truncated {
         problems.push("too_many_files".to_owned());
@@ -337,23 +442,27 @@ pub fn preview(
         bytes: inspection.files.iter().map(|file| file.size).sum(),
         skills,
         truncated: inspection.scan.truncated,
+        new_manifest,
     })
 }
 
 /// Maps a folder: to a new private skill set, or to the unmapped skill set `existing`. The folder
-/// may already hold content; it must hold a valid `skillset.json` and a `README.md`. Returns the
-/// skill set ID.
+/// may already hold content; it must hold a valid `skillset.json` and a `README.md`. With
+/// `naming`, for a new skill set, Cloudless first creates the `skillset.json` (and a `README.md`
+/// when there is none); it never replaces either. Returns the skill set ID.
 ///
 /// # Errors
 ///
-/// Returns `skillsets.mapping_refused`, `skillsets.manifest_invalid`, `skillsets.not_found`,
-/// `skillsets.already_mapped`, `cancelled`, or a storage error.
+/// Returns `skillsets.mapping_refused`, `skillsets.manifest_invalid`, `skillsets.file_exists`,
+/// `skillsets.write_failed`, `skillsets.not_found`, `skillsets.already_mapped`, `cancelled`, or a
+/// storage error.
 pub fn create(
     store: &Mutex<Store>,
     data_directory: &Path,
     path: &str,
     confirm_git: bool,
     existing: Option<&str>,
+    naming: Option<Naming<'_>>,
     cancel: &CancellationToken,
 ) -> Result<String, BackendError> {
     if let Some(id) = existing {
@@ -371,13 +480,16 @@ pub fn create(
         }
     }
     let root = guard(store, data_directory, path)?;
-    let manifest = manifest::read(&root).map_err(|problems| {
-        BackendError::new(
-            MANIFEST_INVALID,
-            false,
-            json!({ "problems": problem_codes(&problems) }),
-        )
-    })?;
+    if let Some(naming) = naming {
+        // Check what can be checked before writing anything.
+        manifest::draft(naming.name, naming.description)
+            .map_err(|problems| manifest_invalid(&problems))?;
+        if let Some(git_root) = mapping::git_root(&root).filter(|_| !confirm_git) {
+            return Err(refused(&Refusal::GitWorkingTree { git_root }));
+        }
+        write_new_manifest(&root, naming)?;
+    }
+    let manifest = manifest::read(&root).map_err(|problems| manifest_invalid(&problems))?;
     if let Some(git_root) = mapping::git_root(&root).filter(|_| !confirm_git) {
         return Err(refused(&Refusal::GitWorkingTree { git_root }));
     }

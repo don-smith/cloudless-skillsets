@@ -114,6 +114,7 @@ const READY: Preview = {
   bytes: 300,
   skills: 1,
   truncated: false,
+  newManifest: null,
 };
 
 function fakeClient(overrides: {
@@ -430,11 +431,162 @@ describe("Skill Sets page", () => {
     await unmount();
   });
 
-  it("explains what a folder is missing and keeps Add disabled", async () => {
+  it("explains what a folder is missing and why Add is disabled", async () => {
     const client = fakeClient({
       requests: {
         "skillset.preview": () => ({
-          preview: { ...READY, name: null, ready: false, problems: ["manifest_missing", "readme_missing"] },
+          preview: { ...READY, name: null, ready: false, problems: ["manifest_missing", "too_many_files"], truncated: true },
+        }),
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    buttonNamed("Add a skill set")!.click();
+    // Before a preview, the reason is to preview first.
+    expect(buttonNamed("Add skill set")!.disabled).toBe(true);
+    expect(root.querySelector(".add-reason")?.textContent).toBe("Preview the folder first.");
+    const input = root.querySelector<HTMLInputElement>(".add-panel input.cloudless-input")!;
+    input.value = "/home/someone/huge";
+    input.dispatchEvent(new Event("input"));
+    buttonNamed("Preview")!.click();
+    await settle();
+
+    const problems = root.querySelector(".preview-problems")!.textContent ?? "";
+    expect(problems).toContain("There is no skillset.json at the top of the folder.");
+    expect(problems).toContain("The folder holds more than 2,000 files that are not ignored.");
+    expect(root.querySelector(".add-name")).toBeNull();
+    const add = buttonNamed("Add skill set")!;
+    expect(add.disabled).toBe(true);
+    const reason = root.querySelector<HTMLElement>(".add-reason")!;
+    expect(reason.hidden).toBe(false);
+    expect(reason.textContent).toBe("Fix the problems above, then Preview again.");
+    expect(add.getAttribute("aria-describedby")).toBe(reason.id);
+    await unmount();
+  });
+
+  it("asks for a name, prefilled from the README heading, and sends it to create skillset.json", async () => {
+    let created = false;
+    const client = fakeClient({
+      list: () => ({ skillSets: created ? [MYFLOW] : [] }),
+      requests: {
+        "skillset.preview": () => ({
+          preview: {
+            ...READY,
+            name: null,
+            ready: false,
+            problems: ["manifest_missing"],
+            newManifest: { suggestedName: "MyFlow skills", writesReadme: false },
+          },
+        }),
+        "skillset.create": () => {
+          created = true;
+          return { skillSetId: MYFLOW.id };
+        },
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    buttonNamed("Add a skill set")!.click();
+    const input = root.querySelector<HTMLInputElement>(".add-panel input.cloudless-input")!;
+    input.value = "/home/someone/kit";
+    input.dispatchEvent(new Event("input"));
+    buttonNamed("Preview")!.click();
+    await settle();
+
+    expect(root.querySelector(".preview-problems")).toBeNull();
+    const name = root.querySelector<HTMLInputElement>(".add-name")!;
+    expect(name.value).toBe("MyFlow skills");
+    expect(root.querySelector(".add-explain")?.textContent).toBe(
+      "Cloudless will create skillset.json in this folder with this name.",
+    );
+    const add = buttonNamed("Add skill set")!;
+    expect(add.disabled).toBe(false);
+    expect(root.querySelector<HTMLElement>(".add-reason")!.hidden).toBe(true);
+
+    // An empty, long or two-line name disables Add and says why; a valid one enables it again.
+    name.value = "  ";
+    name.dispatchEvent(new Event("input"));
+    expect(add.disabled).toBe(true);
+    expect(root.querySelector(".add-reason")?.textContent).toBe("Enter a name for the skill set.");
+    name.value = "x".repeat(81);
+    name.dispatchEvent(new Event("input"));
+    expect(add.disabled).toBe(true);
+    expect(root.querySelector(".add-reason")?.textContent).toBe("Shorten the name to 80 characters on one line.");
+    name.value = "Team skills";
+    name.dispatchEvent(new Event("input"));
+    expect(add.disabled).toBe(false);
+    const description = root.querySelector<HTMLTextAreaElement>(".add-description")!;
+    description.value = "d".repeat(1001);
+    description.dispatchEvent(new Event("input"));
+    expect(add.disabled).toBe(true);
+    expect(root.querySelector(".add-reason")?.textContent).toBe("Shorten the description to 1,000 characters.");
+    description.value = " Our workflow. ";
+    description.dispatchEvent(new Event("input"));
+    expect(add.disabled).toBe(false);
+    add.click();
+    await settle();
+
+    expect(client.calls.find(({ operation }) => operation === "skillset.create")?.payload).toEqual({
+      path: "/home/someone/kit",
+      confirmGit: false,
+      name: "Team skills",
+      description: "Our workflow.",
+    });
+    expect(root.querySelector(".skill-set-main h1")?.textContent).toBe("MyFlow");
+    await unmount();
+  });
+
+  it("prefills the folder name and says a README is created too, then asks for a new preview if a file appeared", async () => {
+    const client = fakeClient({
+      requests: {
+        "skillset.preview": () => ({
+          preview: {
+            ...READY,
+            name: null,
+            ready: false,
+            problems: ["manifest_missing", "readme_missing"],
+            newManifest: { suggestedName: "kit", writesReadme: true },
+          },
+        }),
+        "skillset.create": () => {
+          throw createPackageRequestError({
+            packageError: { code: "skillsets.file_exists", details: { path: "skillset.json" } },
+          });
+        },
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    buttonNamed("Add a skill set")!.click();
+    const input = root.querySelector<HTMLInputElement>(".add-panel input.cloudless-input")!;
+    input.value = "/home/someone/kit";
+    input.dispatchEvent(new Event("input"));
+    buttonNamed("Preview")!.click();
+    await settle();
+
+    expect(root.querySelector<HTMLInputElement>(".add-name")!.value).toBe("kit");
+    expect(root.querySelector(".add-explain")?.textContent).toContain("Cloudless will also create a short one");
+    expect(client.calls.find(({ operation }) => operation === "skillset.create")).toBeUndefined();
+    buttonNamed("Add skill set")!.click();
+    await settle();
+    expect(client.calls.find(({ operation }) => operation === "skillset.create")?.payload).toEqual({
+      path: "/home/someone/kit",
+      confirmGit: false,
+      name: "kit",
+    });
+    expect(root.querySelector(".add-error")?.textContent).toBe(
+      "skillset.json is in the folder now, and Cloudless never replaces it. Preview the folder again.",
+    );
+    expect(buttonNamed("Add skill set")!.disabled).toBe(true);
+    expect(root.querySelector(".add-reason")?.textContent).toBe("Preview the folder first.");
+    await unmount();
+  });
+
+  it("keeps refusing an invalid skillset.json and says how to fix it", async () => {
+    const client = fakeClient({
+      requests: {
+        "skillset.preview": () => ({
+          preview: { ...READY, name: null, ready: false, problems: ["manifest_not_json"] },
         }),
       },
     });
@@ -442,15 +594,18 @@ describe("Skill Sets page", () => {
     await settle();
     buttonNamed("Add a skill set")!.click();
     const input = root.querySelector<HTMLInputElement>(".add-panel input.cloudless-input")!;
-    input.value = "/home/someone/empty";
+    input.value = "/home/someone/broken";
     input.dispatchEvent(new Event("input"));
     buttonNamed("Preview")!.click();
     await settle();
 
-    const problems = root.querySelector(".preview-problems")!.textContent ?? "";
-    expect(problems).toContain("There is no skillset.json at the top of the folder.");
-    expect(problems).toContain("There is no README.md at the top of the folder.");
+    expect(root.querySelector(".preview-problems")?.textContent).toContain("skillset.json is not valid JSON.");
+    const hint = root.querySelector(".preview-hint")!;
+    expect(hint.textContent).toContain("Cloudless does not change a skillset.json that is already there.");
+    expect(hint.querySelector("code")?.textContent).toBe('{"name": "My skills"}');
+    expect(root.querySelector(".add-name")).toBeNull();
     expect(buttonNamed("Add skill set")!.disabled).toBe(true);
+    expect(root.querySelector(".add-reason")?.textContent).toBe("Fix skillset.json as described above, then Preview again.");
     await unmount();
   });
 

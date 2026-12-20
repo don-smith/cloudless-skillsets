@@ -208,6 +208,117 @@ pub fn read(root: &Path) -> Result<Manifest, Vec<Problem>> {
     }
 }
 
+/// The files Cloudless writes into a folder that has no `skillset.json`: the manifest, and a
+/// short README for a folder that has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    /// The validated manifest the bytes describe.
+    pub manifest: Manifest,
+    /// Pretty-printed JSON ending in a newline: `name`, then `description` when there is one.
+    pub manifest_bytes: Vec<u8>,
+    /// `# <name>`, then the description when there is one.
+    pub readme: String,
+}
+
+/// The manifest and README Cloudless would write for `name` and `description`, checked by the
+/// same rules [`parse`] applies to a `skillset.json`. Blank text is trimmed; a blank description
+/// is left out.
+///
+/// # Errors
+///
+/// Returns every problem found, sorted: `name_missing`, `name_invalid` or `description_invalid`.
+pub fn draft(name: &str, description: Option<&str>) -> Result<Draft, Vec<Problem>> {
+    #[derive(serde::Serialize)]
+    struct Written<'a> {
+        name: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<&'a str>,
+    }
+    let given = serde_json::json!({ "name": name, "description": description });
+    let checked = parse(given.to_string().as_bytes())?;
+    let written = Written {
+        name: &checked.name,
+        description: checked.description.as_deref(),
+    };
+    let mut manifest_bytes =
+        serde_json::to_vec_pretty(&written).map_err(|_| vec![Problem::NameInvalid])?;
+    manifest_bytes.push(b'\n');
+    let manifest = parse(&manifest_bytes)?;
+    let readme = match &manifest.description {
+        Some(description) => format!("# {}\n\n{description}\n", manifest.name),
+        None => format!("# {}\n", manifest.name),
+    };
+    Ok(Draft {
+        manifest,
+        manifest_bytes,
+        readme,
+    })
+}
+
+/// The name to offer for a folder that has no `skillset.json`: the README's first `# ` heading,
+/// or else the folder's name, as one line of at most [`MAX_NAME_CHARS`] characters.
+#[must_use]
+pub fn suggested_name(root: &Path) -> String {
+    let heading = readme(root).and_then(|(text, _)| first_heading(&text));
+    let folder = root
+        .file_name()
+        .map(|name| one_line(&name.to_string_lossy()))
+        .filter(|name| !name.is_empty());
+    heading.or(folder).unwrap_or_else(|| "My skills".to_owned())
+}
+
+/// The text of the first level-one ATX heading (`# Title`) outside fenced code.
+fn first_heading(text: &str) -> Option<String> {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let mut fence: Option<&str> = None;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(open) = fence {
+            if trimmed.starts_with(open) {
+                fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            fence = Some("```");
+            continue;
+        }
+        if trimmed.starts_with("~~~") {
+            fence = Some("~~~");
+            continue;
+        }
+        if line.len() - trimmed.len() > 3 {
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix("# ") else {
+            continue;
+        };
+        let title = one_line(rest.trim().trim_end_matches('#'));
+        if !title.is_empty() {
+            return Some(title);
+        }
+    }
+    None
+}
+
+/// `text` without control characters, trimmed, cut to [`MAX_NAME_CHARS`] characters.
+fn one_line(text: &str) -> String {
+    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+    clean
+        .trim()
+        .chars()
+        .take(MAX_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// Whether nothing at all, not even a link or a folder, is at `path`.
+#[must_use]
+pub fn is_absent(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
 /// The compiled ignore rules for a manifest, or the defaults when there is none.
 #[must_use]
 pub fn ignore_rules(manifest: Option<&Manifest>) -> ignore::Ignore {

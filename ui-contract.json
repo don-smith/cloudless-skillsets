@@ -193,7 +193,8 @@
         "possibleSecrets",
         "bytes",
         "skills",
-        "truncated"
+        "truncated",
+        "newManifest"
       ],
       "properties": {
         "folder": {
@@ -272,6 +273,31 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "newManifest": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "suggestedName",
+                "writesReadme"
+              ],
+              "properties": {
+                "suggestedName": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "writesReadme": {
+                  "type": "boolean"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -1346,6 +1372,14 @@
           },
           "skillSetId": {
             "$ref": "#/$defs/skillSetId"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 4000
           }
         }
       },

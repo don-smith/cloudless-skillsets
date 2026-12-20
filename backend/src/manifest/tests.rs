@@ -254,3 +254,80 @@ fn the_skill_index_reads_each_skills_folder() {
         ]
     );
 }
+
+#[test]
+fn a_draft_is_pretty_json_that_reads_back_and_a_short_readme() {
+    let draft = draft("  My skills  ", Some("  Things we use.  ")).unwrap();
+    assert_eq!(
+        String::from_utf8(draft.manifest_bytes.clone()).unwrap(),
+        "{\n  \"name\": \"My skills\",\n  \"description\": \"Things we use.\"\n}\n"
+    );
+    assert_eq!(parse(&draft.manifest_bytes).unwrap(), draft.manifest);
+    assert_eq!(draft.readme, "# My skills\n\nThings we use.\n");
+
+    let bare = draft_of("Kit", Some("   "));
+    assert_eq!(
+        String::from_utf8(bare.manifest_bytes).unwrap(),
+        "{\n  \"name\": \"Kit\"\n}\n"
+    );
+    assert_eq!(bare.readme, "# Kit\n");
+    assert_eq!(draft_of("Kit", None).manifest.description, None);
+    // Quotes and backslashes are escaped, not written raw.
+    let quoted = draft_of(r#"A "b" \ c"#, None);
+    assert_eq!(parse(&quoted.manifest_bytes).unwrap().name, r#"A "b" \ c"#);
+}
+
+fn draft_of(name: &str, description: Option<&str>) -> Draft {
+    draft(name, description).unwrap()
+}
+
+#[test]
+fn a_draft_name_follows_the_manifest_rules() {
+    let codes = |name: &str, description: Option<&str>| -> Vec<&'static str> {
+        draft(name, description)
+            .unwrap_err()
+            .into_iter()
+            .map(Problem::code)
+            .collect()
+    };
+    assert_eq!(codes("", None), ["name_missing"]);
+    assert_eq!(codes("   ", None), ["name_missing"]);
+    assert_eq!(
+        codes(&"x".repeat(MAX_NAME_CHARS + 1), None),
+        ["name_invalid"]
+    );
+    assert_eq!(codes("two\nlines", None), ["name_invalid"]);
+    assert_eq!(
+        codes("Kit", Some(&"d".repeat(MAX_DESCRIPTION_CHARS + 1))),
+        ["description_invalid"]
+    );
+    assert!(
+        draft(
+            &"é".repeat(MAX_NAME_CHARS),
+            Some(&"d".repeat(MAX_DESCRIPTION_CHARS))
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn the_suggested_name_is_the_first_readme_heading_or_the_folder_name() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("team kit");
+    fs::create_dir(&root).unwrap();
+    assert_eq!(suggested_name(&root), "team kit");
+
+    fs::write(root.join(README), "Intro\n\n## Not this\n").unwrap();
+    assert_eq!(suggested_name(&root), "team kit");
+
+    fs::write(
+        root.join(README),
+        "```\n# inside a fence\n```\n## Second\n#NoSpace\n# MyFlow skills #\n# Later\n",
+    )
+    .unwrap();
+    assert_eq!(suggested_name(&root), "MyFlow skills");
+
+    let long = "n".repeat(MAX_NAME_CHARS + 20);
+    fs::write(root.join(README), format!("# {long}\n")).unwrap();
+    assert_eq!(suggested_name(&root).chars().count(), MAX_NAME_CHARS);
+}

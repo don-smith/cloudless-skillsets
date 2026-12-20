@@ -33,6 +33,51 @@ export const MANIFEST_PROBLEM_TEXT: Readonly<Record<ManifestProblem, string>> = 
   too_many_files: "The folder holds more than 2,000 files that are not ignored.",
 };
 
+/** The problems that a person fixes by editing an existing skillset.json. */
+const MANIFEST_FILE_PROBLEMS: ReadonlySet<ManifestProblem> = new Set<ManifestProblem>([
+  "manifest_unreadable",
+  "manifest_too_large",
+  "manifest_not_json",
+  "manifest_not_object",
+  "name_missing",
+  "name_invalid",
+  "description_invalid",
+  "ignore_invalid",
+]);
+
+/** Whether a preview's problems are in a skillset.json that is already there. */
+export function hasManifestFileProblem(problems: readonly ManifestProblem[]): boolean {
+  return problems.some((problem) => MANIFEST_FILE_PROBLEMS.has(problem));
+}
+
+/** What to do about a skillset.json that is there but not valid. Cloudless never rewrites it. */
+export const MANIFEST_FIX_HINT =
+  "Open skillset.json in this folder, fix it, then Preview again. Cloudless does not change a skillset.json that is already there. The smallest valid one is one line:";
+
+/** The smallest valid skillset.json, shown with the hint. */
+export const MANIFEST_EXAMPLE = "{\"name\": \"My skills\"}";
+
+/** The longest skill set name and description, in characters (the manifest rules). */
+export const NAME_MAX_CHARS = 80;
+export const DESCRIPTION_MAX_CHARS = 1000;
+
+/** Why a name for a new skillset.json cannot be used, or `null` when it can. */
+export function nameProblem(name: string): string | null {
+  const trimmed = name.trim();
+  if (trimmed === "") return "Enter a name for the skill set.";
+  if ([...trimmed].length > NAME_MAX_CHARS || /\p{Cc}/u.test(trimmed)) {
+    return `Shorten the name to ${NAME_MAX_CHARS} characters on one line.`;
+  }
+  return null;
+}
+
+/** Why a description for a new skillset.json cannot be used, or `null` when it can. */
+export function descriptionProblem(description: string): string | null {
+  return [...description].length > DESCRIPTION_MAX_CHARS
+    ? "Shorten the description to 1,000 characters."
+    : null;
+}
+
 /** A sentence about a folder the latest scan could not use as it is. */
 export function folderProblemText(problem: FolderProblem, folder: string): string {
   switch (problem) {
@@ -131,6 +176,10 @@ export function refusalText(error: unknown, fallback: string): string {
       return "A newer revision arrived while you reviewed this one. Review again.";
     case "skillsets.join_required":
       return "This skill set is shared. Join it into an empty or new folder instead.";
+    case "skillsets.file_exists":
+      return `${path || "A file"} is in the folder now, and Cloudless never replaces it. Preview the folder again.`;
+    case "skillsets.write_failed":
+      return `Cloudless could not write ${path || "a file"} into this folder. Check that you can change files in it, then try again.`;
     case "skillsets.storage_failed":
       return "Cloudless could not read or save this Package's data on this computer. Try again.";
     case "skillsets.storage_unsupported":

@@ -35,8 +35,8 @@ use tokio::sync::broadcast;
 
 pub use runtime::RuntimeIdentity;
 pub use service::{
-    ALREADY_MAPPED, MANIFEST_INVALID, MAPPING_REFUSED, NOT_FOUND, NOT_MAPPED, STORAGE_FAILED,
-    STORAGE_UNSUPPORTED,
+    ALREADY_MAPPED, FILE_EXISTS, MANIFEST_INVALID, MAPPING_REFUSED, NOT_FOUND, NOT_MAPPED,
+    STORAGE_FAILED, STORAGE_UNSUPPORTED,
 };
 use store::{SkillSetSummary, Store};
 use worker::{Shared, Worker};
@@ -168,14 +168,36 @@ struct PreviewResponse {
     preview: service::Preview,
 }
 
+/// `skillset.create`: map a folder to the unmapped skill set `skillSetId`, or to a new one. Only a
+/// new one may carry a `name` (and `description`) for the `skillset.json` Cloudless creates; a
+/// request with both a `skillSetId` and a `name` or `description` matches neither variant and is
+/// refused as an invalid payload.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum CreateRequest {
+    Existing(MapRequest),
+    New(NewRequest),
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CreateRequest {
+struct MapRequest {
+    path: String,
+    #[serde(default)]
+    confirm_git: bool,
+    skill_set_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NewRequest {
     path: String,
     #[serde(default)]
     confirm_git: bool,
     #[serde(default)]
-    skill_set_id: Option<String>,
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -457,7 +479,23 @@ pub fn router() -> Router<State> {
     .request(
         CREATE,
         |context: Context<State>, request: CreateRequest| async move {
-            if let (Some(id), Some(sharing)) = (&request.skill_set_id, &context.state().sharing)
+            let (path, confirm_git, skill_set_id, name, description) = match request {
+                CreateRequest::Existing(request) => (
+                    request.path,
+                    request.confirm_git,
+                    Some(request.skill_set_id),
+                    None,
+                    None,
+                ),
+                CreateRequest::New(request) => (
+                    request.path,
+                    request.confirm_git,
+                    None,
+                    request.name,
+                    request.description,
+                ),
+            };
+            if let (Some(id), Some(sharing)) = (&skill_set_id, &context.state().sharing)
                 && sharing.inner.latest(id).is_some()
             {
                 return Err(BackendError::new(
@@ -470,12 +508,24 @@ pub fn router() -> Router<State> {
             let data = context.state().data_directory.clone();
             let skill_set_id = context
                 .blocking(move |cancel| {
+                    let naming = name.as_deref().map(|name| service::Naming {
+                        name,
+                        description: description.as_deref(),
+                    });
+                    if naming.is_none() && description.is_some() {
+                        return Err(BackendError::new(
+                            MANIFEST_INVALID,
+                            false,
+                            serde_json::json!({ "problems": ["name_missing"] }),
+                        ));
+                    }
                     service::create(
                         &shared.store,
                         &data,
-                        &request.path,
-                        request.confirm_git,
-                        request.skill_set_id.as_deref(),
+                        &path,
+                        confirm_git,
+                        skill_set_id.as_deref(),
+                        naming,
                         cancel,
                     )
                 })

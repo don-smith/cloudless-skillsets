@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use cloudless_generated_package_backend::{
-    AGENT_SET, CHANGED, CREATE, FILES, GET, LIST, MANIFEST_INVALID, MAPPING_REFUSED, NOT_FOUND,
-    NOT_MAPPED, PREVIEW, UNMAP, router,
+    AGENT_SET, CHANGED, CREATE, FILE_EXISTS, FILES, GET, LIST, MANIFEST_INVALID, MAPPING_REFUSED,
+    NOT_FOUND, NOT_MAPPED, PREVIEW, UNMAP, router,
 };
 use cloudless_package_sdk::testing::{Harness, HarnessBuilder};
 use serde_json::{Value, json};
@@ -236,6 +236,268 @@ async fn a_folder_without_a_valid_manifest_and_readme_is_refused_with_what_is_mi
         harness.request(LIST, json!({})).await.unwrap()["skillSets"],
         json!([])
     );
+    harness.shutdown().await.unwrap();
+}
+
+/// A copy of MyFlow's skills: a README and a skill, but no `skillset.json`.
+fn folder_without_manifest(root: &Path, readme: Option<&str>) {
+    fs::create_dir_all(root.join("skills/plan")).unwrap();
+    fs::write(
+        root.join("skills/plan/SKILL.md"),
+        "---\nname: plan\ndescription: Produce the plan.\n---\n",
+    )
+    .unwrap();
+    if let Some(readme) = readme {
+        fs::write(root.join("README.md"), readme).unwrap();
+    }
+}
+
+fn problem_codes(error: &cloudless_package_sdk::BackendError) -> Value {
+    error.details()["problems"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_without_a_manifest_is_added_with_a_name_and_cloudless_writes_it() {
+    let data = tempfile::tempdir().unwrap();
+    let folders = tempfile::tempdir().unwrap();
+    let folder = folders.path().join("copied");
+    let readme = "# MyFlow skills\n\nOur workflow.\n";
+    folder_without_manifest(&folder, Some(readme));
+    let mut harness = start(data.path()).await;
+
+    let preview = harness
+        .request(PREVIEW, json!({ "path": at(&folder) }))
+        .await
+        .unwrap();
+    assert_eq!(preview["preview"]["ready"], false);
+    assert_eq!(preview["preview"]["problems"], json!(["manifest_missing"]));
+    assert_eq!(
+        preview["preview"]["newManifest"],
+        json!({ "suggestedName": "MyFlow skills", "writesReadme": false })
+    );
+
+    // Without a name, nothing is written and the folder is refused as before.
+    let refused = harness
+        .request(CREATE, json!({ "path": at(&folder) }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), MANIFEST_INVALID);
+    assert!(!folder.join("skillset.json").exists());
+
+    let created = harness
+        .request(
+            CREATE,
+            json!({ "path": at(&folder), "name": " Team skills ", "description": "" }),
+        )
+        .await
+        .unwrap();
+    let id = created["skillSetId"].as_str().unwrap();
+    assert_eq!(
+        fs::read_to_string(folder.join("skillset.json")).unwrap(),
+        "{\n  \"name\": \"Team skills\"\n}\n"
+    );
+    assert_eq!(
+        cloudless_generated_package_backend::manifest::read(&folder)
+            .unwrap()
+            .name,
+        "Team skills"
+    );
+    // The README was there already: it is untouched.
+    assert_eq!(
+        fs::read_to_string(folder.join("README.md")).unwrap(),
+        readme
+    );
+
+    let listed = harness.request(LIST, json!({})).await.unwrap();
+    assert_eq!(listed["skillSets"][0]["id"], id);
+    assert_eq!(listed["skillSets"][0]["name"], "Team skills");
+    assert_eq!(listed["skillSets"][0]["problem"], Value::Null);
+    let files = harness
+        .request(FILES, json!({ "skillSetId": id }))
+        .await
+        .unwrap();
+    let paths: Vec<&str> = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&"skillset.json"), "{paths:?}");
+    harness.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_readme_is_created_with_the_name_and_description() {
+    let data = tempfile::tempdir().unwrap();
+    let folders = tempfile::tempdir().unwrap();
+    let folder = folders.path().join("bare kit");
+    folder_without_manifest(&folder, None);
+    let mut harness = start(data.path()).await;
+
+    let preview = harness
+        .request(PREVIEW, json!({ "path": at(&folder) }))
+        .await
+        .unwrap();
+    assert_eq!(
+        preview["preview"]["problems"],
+        json!(["manifest_missing", "readme_missing"])
+    );
+    assert_eq!(
+        preview["preview"]["newManifest"],
+        json!({ "suggestedName": "bare kit", "writesReadme": true })
+    );
+
+    harness
+        .request(
+            CREATE,
+            json!({ "path": at(&folder), "name": "Bare kit", "description": "Small tools." }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(folder.join("skillset.json")).unwrap(),
+        "{\n  \"name\": \"Bare kit\",\n  \"description\": \"Small tools.\"\n}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("README.md")).unwrap(),
+        "# Bare kit\n\nSmall tools.\n"
+    );
+    harness.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_manifest_is_never_replaced() {
+    let data = tempfile::tempdir().unwrap();
+    let folders = tempfile::tempdir().unwrap();
+    let mut harness = start(data.path()).await;
+
+    // A valid manifest: no offer to write one, and mapping leaves it byte for byte.
+    let valid = folders.path().join("valid");
+    skill_set_folder(&valid);
+    let before = fs::read(valid.join("skillset.json")).unwrap();
+    let preview = harness
+        .request(PREVIEW, json!({ "path": at(&valid) }))
+        .await
+        .unwrap();
+    assert_eq!(preview["preview"]["newManifest"], Value::Null);
+    create(&mut harness, &valid).await;
+    assert_eq!(fs::read(valid.join("skillset.json")).unwrap(), before);
+
+    // An invalid manifest: still refused, with its problems, and not overwritten, even when a
+    // name is offered.
+    let invalid = folders.path().join("invalid");
+    folder_without_manifest(&invalid, Some("# Invalid\n"));
+    fs::write(invalid.join("skillset.json"), "{ name: oops").unwrap();
+    let preview = harness
+        .request(PREVIEW, json!({ "path": at(&invalid) }))
+        .await
+        .unwrap();
+    assert_eq!(preview["preview"]["problems"], json!(["manifest_not_json"]));
+    assert_eq!(preview["preview"]["newManifest"], Value::Null);
+    let refused = harness
+        .request(CREATE, json!({ "path": at(&invalid) }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), MANIFEST_INVALID);
+    assert_eq!(problem_codes(&refused), json!(["manifest_not_json"]));
+    let refused = harness
+        .request(CREATE, json!({ "path": at(&invalid), "name": "Mine" }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), FILE_EXISTS);
+    assert_eq!(refused.details()["path"], "skillset.json");
+    assert_eq!(
+        fs::read_to_string(invalid.join("skillset.json")).unwrap(),
+        "{ name: oops"
+    );
+
+    // A manifest that appears between the preview and the create is not overwritten, and no
+    // README is written either.
+    let raced = folders.path().join("raced");
+    folder_without_manifest(&raced, None);
+    let preview = harness
+        .request(PREVIEW, json!({ "path": at(&raced) }))
+        .await
+        .unwrap();
+    assert_eq!(preview["preview"]["newManifest"]["writesReadme"], true);
+    fs::write(raced.join("skillset.json"), r#"{"name":"Theirs"}"#).unwrap();
+    let refused = harness
+        .request(CREATE, json!({ "path": at(&raced), "name": "Mine" }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), FILE_EXISTS);
+    assert!(!refused.retryable());
+    assert_eq!(
+        fs::read_to_string(raced.join("skillset.json")).unwrap(),
+        r#"{"name":"Theirs"}"#
+    );
+    assert!(!raced.join("README.md").exists());
+
+    let listed = harness.request(LIST, json!({})).await.unwrap();
+    assert_eq!(listed["skillSets"].as_array().unwrap().len(), 1);
+    harness.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_name_is_refused_and_writes_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let folders = tempfile::tempdir().unwrap();
+    let folder = folders.path().join("kit");
+    folder_without_manifest(&folder, None);
+    let mut harness = start(data.path()).await;
+
+    let long = "x".repeat(81);
+    let cases = [
+        (json!({ "name": "" }), json!(["name_missing"])),
+        (json!({ "name": "   " }), json!(["name_missing"])),
+        (json!({ "name": long }), json!(["name_invalid"])),
+        (json!({ "name": "two\nlines" }), json!(["name_invalid"])),
+        (
+            json!({ "name": "Kit", "description": "d".repeat(1001) }),
+            json!(["description_invalid"]),
+        ),
+        (json!({ "description": "no name" }), json!(["name_missing"])),
+    ];
+    for (fields, problems) in cases {
+        let mut request = fields.clone();
+        request["path"] = json!(at(&folder));
+        let refused = harness.request(CREATE, request).await.unwrap_err();
+        assert_eq!(refused.code(), MANIFEST_INVALID, "{fields}");
+        assert_eq!(problem_codes(&refused), problems, "{fields}");
+        assert!(!folder.join("skillset.json").exists());
+        assert!(!folder.join("README.md").exists());
+    }
+
+    // A name only names a new skill set; mapping an existing one takes none.
+    let both = harness
+        .request(
+            CREATE,
+            json!({ "path": at(&folder), "name": "Kit", "skillSetId": "0".repeat(32) }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(both.code(), "package.invalid_payload");
+
+    // A git working tree still needs confirming, before anything is written.
+    let repository = folders.path().join("repository");
+    fs::create_dir_all(repository.join(".git")).unwrap();
+    let inside = repository.join("kit");
+    folder_without_manifest(&inside, None);
+    let refused = harness
+        .request(CREATE, json!({ "path": at(&inside), "name": "Kit" }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), MAPPING_REFUSED);
+    assert!(!inside.join("skillset.json").exists());
+    assert!(!inside.join("README.md").exists());
+    harness
+        .request(
+            CREATE,
+            json!({ "path": at(&inside), "name": "Kit", "confirmGit": true }),
+        )
+        .await
+        .unwrap();
+    assert!(inside.join("skillset.json").is_file());
     harness.shutdown().await.unwrap();
 }
 

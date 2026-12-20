@@ -185,6 +185,9 @@ export const PACKAGE_STYLES = `
   .add-row { display: flex; gap: .5rem; align-items: flex-end; flex-wrap: wrap; }
   .add-path { flex: 1; min-width: 16rem; }
   .add-error { color: var(--cloudless-color-danger); font-size: .85rem; }
+  .add-reason { flex-basis: 100%; margin: 0; }
+  .add-description { resize: vertical; font: inherit; }
+  .preview-hint code { font-family: var(--cloudless-font-mono); }
   .preview { display: grid; gap: .35rem; padding: .7rem; border: 1px solid var(--cloudless-color-border); }
   .preview-folder { font-family: var(--cloudless-font-mono); font-size: .8rem; overflow-wrap: anywhere; }
   .preview-name { font-weight: 600; }
