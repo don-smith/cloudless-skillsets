@@ -9,6 +9,7 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
 
 /// A SHA-256 digest.
 pub type FileHash = [u8; 32];
@@ -221,6 +222,20 @@ fn parts(rel: &Path) -> Result<(String, Vec<&std::ffi::OsStr>), WriteRefused> {
         return Err(WriteRefused::OutsideRoot);
     }
     Ok((name, folders.to_vec()))
+}
+
+/// The local fold for names that may be one file or folder on macOS: NFC, Unicode lowercase,
+/// then NFC again, so names that differ only in case or in how an accented letter is composed
+/// (NFC and NFD) fold equal. Publish refuses two paths that fold equal; the executor uses it to
+/// propose a rename's two spellings. It is local only: its Unicode tables never decide whether a
+/// received revision is valid, because the format folds ASCII only.
+#[must_use]
+pub fn name_fold(name: &str) -> String {
+    name.nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .nfc()
+        .collect()
 }
 
 /// Checks that `rel` stays inside `root` with no symbolic link below `root`, and returns the

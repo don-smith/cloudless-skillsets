@@ -2,11 +2,16 @@
 //! recovery after a restart, and overwriting local edits.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use super::drift::{self, FileState};
-use super::executor::{CONFLICT_SUFFIX, Op, check, execute, matches, plan, put_back, retarget};
+use super::executor::{
+    CONFLICT_SUFFIX, Op, check, check_listed, execute, execute_listed, matches, matches_listed,
+    plan, put_back, retarget,
+};
 use crate::folder::codec::{TEMP_SUFFIX, hex, temp_name};
 use crate::folder::{Ignore, sha256};
 use crate::revision::{Revision, RevisionFile};
@@ -313,7 +318,7 @@ fn a_swap_is_refused_when_the_obstacle_is_not_what_the_plan_deletes() {
     let (target, contents) = revision(&[("README.md", "# Kit\n", false), ("a", "file\n", false)]);
     let ops = plan(&from(&base_revision), &target, &Ignore::defaults());
     let refusal = execute(root, &ops, &contents).unwrap_err();
-    assert_eq!(refusal.path, "a");
+    assert_eq!((refusal.path.as_str(), refusal.code), ("a", "not_a_file"));
     assert_eq!(fs::read_to_string(root.join("a/b")).unwrap(), "inside\n");
     assert_eq!(
         fs::read_to_string(root.join("a/mine.md")).unwrap(),
@@ -330,7 +335,11 @@ fn a_swap_is_refused_when_the_obstacle_is_not_what_the_plan_deletes() {
     let (target, contents) =
         revision(&[("README.md", "# Kit\n", false), ("a/b", "inside\n", false)]);
     let ops = plan(&from(&base_revision), &target, &Ignore::defaults());
-    assert!(execute(root, &ops, &contents).is_err());
+    let refusal = execute(root, &ops, &contents).unwrap_err();
+    assert_eq!(
+        (refusal.path.as_str(), refusal.code),
+        ("a", "folder_changed")
+    );
     assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "edited\n");
 }
 
@@ -367,8 +376,16 @@ fn a_case_only_rename_applies_on_a_case_insensitive_volume() {
     lay_out(root, &base);
     fs::write(root.join("Foo.md"), "edited\n").unwrap();
     fs::hard_link(root.join("Foo.md"), root.join("foo.md")).unwrap();
-    assert!(check(root, &ops).is_err());
-    assert!(execute(root, &ops, &contents).is_err());
+    let refusal = check(root, &ops).unwrap_err();
+    assert_eq!(
+        (refusal.path.as_str(), refusal.code),
+        ("Foo.md", "folder_changed")
+    );
+    let refusal = execute(root, &ops, &contents).unwrap_err();
+    assert_eq!(
+        (refusal.path.as_str(), refusal.code),
+        ("Foo.md", "folder_changed")
+    );
     assert_eq!(fs::read_to_string(root.join("foo.md")).unwrap(), "edited\n");
 
     // Two separate files on a case-sensitive volume: foo.md is the person's own, not the file
@@ -383,6 +400,169 @@ fn a_case_only_rename_applies_on_a_case_insensitive_volume() {
         ("foo.md", "path_exists")
     );
     assert_eq!(fs::read_to_string(root.join("Foo.md")).unwrap(), "old\n");
+}
+
+/// A folder listing that models a case-insensitive volume over hard links: a name in `aliases`
+/// is a second spelling that opens the same file, so it is left out of the listing while the
+/// spelling the volume stores (another name for the same file) is still there.
+#[cfg(unix)]
+fn case_insensitive(aliases: &[&str]) -> impl Fn(&Path) -> io::Result<Vec<OsString>> + use<> {
+    use std::os::unix::fs::MetadataExt;
+    let aliases: Vec<OsString> = aliases.iter().map(OsString::from).collect();
+    move |folder: &Path| {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            entries.push((entry.file_name(), entry.metadata()?.ino()));
+        }
+        Ok(entries
+            .iter()
+            .filter(|(name, ino)| {
+                !(aliases.contains(name)
+                    && entries
+                        .iter()
+                        .any(|(other, other_ino)| other != name && other_ino == ino))
+            })
+            .map(|(name, _)| name.clone())
+            .collect())
+    }
+}
+
+/// The local edits a scan of `root` shows against `target`.
+fn drift_from(root: &Path, target: &Revision) -> Vec<drift::PathChange> {
+    drift::diff(&from(target), &scanned(root))
+}
+
+/// A case-only rename with unchanged content on a case-insensitive volume: `foo.md` opens the
+/// stored `Foo.md`, so the write already holds its target, but the volume still lists `Foo.md`.
+/// The guarded deletion runs, and the folder ends with only the new spelling.
+#[cfg(unix)]
+#[test]
+fn a_same_content_case_only_rename_stores_the_new_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base = [("README.md", "# Kit\n", false), ("Foo.md", "same\n", false)];
+    let target = [("README.md", "# Kit\n", false), ("foo.md", "same\n", false)];
+    lay_out(root, &base);
+    fs::hard_link(root.join("Foo.md"), root.join("foo.md")).unwrap();
+    let list = case_insensitive(&["foo.md"]);
+    let names = |root: &Path| {
+        let mut names = list(root).unwrap();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        names(root),
+        ["Foo.md", "README.md"],
+        "the volume stores Foo.md"
+    );
+    let (base_revision, _) = revision(&base);
+    let (target_revision, contents) = revision(&target);
+    let ops = plan(&from(&base_revision), &target_revision, &Ignore::defaults());
+    assert_eq!(ops.len(), 2, "a write of foo.md and a deletion of Foo.md");
+    assert!(
+        !matches_listed(root, &ops, &list),
+        "not done while the volume stores Foo.md"
+    );
+    check_listed(root, &ops, &list).unwrap();
+    execute_listed(root, &ops, &contents, &list).unwrap();
+    assert!(matches_listed(root, &ops, &list));
+    assert_eq!(
+        names(root),
+        ["README.md", "foo.md"],
+        "only the new spelling"
+    );
+    assert!(!root.join("Foo.md").exists());
+    assert_eq!(fs::read_to_string(root.join("foo.md")).unwrap(), "same\n");
+    assert_eq!(drift_from(root, &target_revision), [], "no drift after it");
+    // A run after a restart changes nothing.
+    execute_listed(root, &ops, &contents, &list).unwrap();
+    assert_eq!(drift_from(root, &target_revision), []);
+
+    // A crash between the deletion and the write: on the volume, neither spelling is there.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    lay_out(root, &[("README.md", "# Kit\n", false)]);
+    let list = case_insensitive(&[]);
+    execute_listed(root, &ops, &contents, &list).unwrap();
+    assert!(matches_listed(root, &ops, &list));
+    assert_eq!(drift_from(root, &target_revision), []);
+}
+
+/// The same rename with a content change, and the edited cases in both directions, on the
+/// modelled volume.
+#[cfg(unix)]
+#[test]
+fn a_case_only_rename_with_a_content_change_or_an_edit_on_a_modelled_volume() {
+    let base = [("README.md", "# Kit\n", false), ("Foo.md", "old\n", false)];
+    let target = [("README.md", "# Kit\n", false), ("foo.md", "new\n", false)];
+    let (base_revision, _) = revision(&base);
+    let (target_revision, contents) = revision(&target);
+    let ops = plan(&from(&base_revision), &target_revision, &Ignore::defaults());
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    lay_out(root, &base);
+    fs::hard_link(root.join("Foo.md"), root.join("foo.md")).unwrap();
+    let list = case_insensitive(&["foo.md"]);
+    check_listed(root, &ops, &list).unwrap();
+    execute_listed(root, &ops, &contents, &list).unwrap();
+    assert!(matches_listed(root, &ops, &list));
+    assert!(!root.join("Foo.md").exists());
+    assert_eq!(fs::read_to_string(root.join("foo.md")).unwrap(), "new\n");
+    assert_eq!(drift_from(root, &target_revision), []);
+
+    // Edited since the base: refused at the deletion, whichever way the rename goes.
+    for (old, new) in [("Foo.md", "foo.md"), ("foo.md", "Foo.md")] {
+        let base = [("README.md", "# Kit\n", false), (old, "old\n", false)];
+        let target = [("README.md", "# Kit\n", false), (new, "new\n", false)];
+        let (base_revision, _) = revision(&base);
+        let (target_revision, contents) = revision(&target);
+        let ops = plan(&from(&base_revision), &target_revision, &Ignore::defaults());
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        lay_out(root, &base);
+        fs::write(root.join(old), "edited\n").unwrap();
+        fs::hard_link(root.join(old), root.join(new)).unwrap();
+        let list = case_insensitive(&[new]);
+        let refusal = check_listed(root, &ops, &list).unwrap_err();
+        assert_eq!(
+            (refusal.path.as_str(), refusal.code),
+            (old, "folder_changed")
+        );
+        let refusal = execute_listed(root, &ops, &contents, &list).unwrap_err();
+        assert_eq!(
+            (refusal.path.as_str(), refusal.code),
+            (old, "folder_changed")
+        );
+        assert_eq!(fs::read_to_string(root.join(old)).unwrap(), "edited\n");
+        assert!(!matches_listed(root, &ops, &list));
+    }
+}
+
+/// An NFD to NFC rename of one file: the fold proposes the pair, and on a volume where the two
+/// spellings are one file the write's path counts as cleared.
+#[cfg(unix)]
+#[test]
+fn an_nfd_to_nfc_rename_is_cleared_on_a_same_file_volume() {
+    let nfd = "cafe\u{301}.md";
+    let nfc = "caf\u{e9}.md";
+    let base = [("README.md", "# Kit\n", false), (nfd, "old\n", false)];
+    let target = [("README.md", "# Kit\n", false), (nfc, "new\n", false)];
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    lay_out(root, &base);
+    fs::hard_link(root.join(nfd), root.join(nfc)).unwrap();
+    let list = case_insensitive(&[nfc]);
+    let (base_revision, _) = revision(&base);
+    let (target_revision, contents) = revision(&target);
+    let ops = plan(&from(&base_revision), &target_revision, &Ignore::defaults());
+    check_listed(root, &ops, &list).unwrap();
+    execute_listed(root, &ops, &contents, &list).unwrap();
+    assert!(matches_listed(root, &ops, &list));
+    assert!(!root.join(nfd).exists());
+    assert_eq!(fs::read_to_string(root.join(nfc)).unwrap(), "new\n");
+    assert_eq!(drift_from(root, &target_revision), []);
 }
 
 #[test]

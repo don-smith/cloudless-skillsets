@@ -20,10 +20,9 @@ use cloudless_package_sdk::{BackendError, CancellationToken};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use unicode_normalization::UnicodeNormalization;
 
 use super::{Inner, blocking, descriptors, operation_owner, retain};
-use crate::folder::codec::hex;
+use crate::folder::codec::{hex, name_fold};
 use crate::revision::codec::{
     CodecError, MAX_CANONICAL_BYTES, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, colliding_path,
     collision_by, parse_hash, parse_hex, valid_path,
@@ -113,18 +112,6 @@ pub fn summary(text: &str, required: bool) -> Result<String, BackendError> {
     Ok(trimmed.to_owned())
 }
 
-/// The stricter fold a publisher applies before sending: NFC, Unicode lowercase, then NFC again,
-/// so names that differ only in case or in how an accented letter is composed (NFC and NFD)
-/// count as one, as they do on macOS. Its refusal is local, so its Unicode tables never decide
-/// whether a received revision is valid; the format folds ASCII only.
-fn publish_fold(part: &str) -> String {
-    part.nfc()
-        .collect::<String>()
-        .to_lowercase()
-        .nfc()
-        .collect()
-}
-
 /// The limit errors, each with its own code, for a set of files.
 fn check_limits(files: &[CapturedFile], name: &str, summary: &str) -> Result<(), BackendError> {
     if files.len() > MAX_FILES {
@@ -147,7 +134,7 @@ fn check_limits(files: &[CapturedFile], name: &str, summary: &str) -> Result<(),
         total += file.size;
     }
     if let Some(found) = colliding_path(files.iter().map(|file| file.path.as_str()))
-        .or_else(|| collision_by(files.iter().map(|file| file.path.as_str()), publish_fold))
+        .or_else(|| collision_by(files.iter().map(|file| file.path.as_str()), name_fold))
     {
         return Err(refuse(
             PATHS_COLLIDE,

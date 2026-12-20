@@ -12,6 +12,7 @@
 //! flag set or cleared from the revision. Ignored paths are never in a plan.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::drift::FileState;
 use crate::folder::codec::{
-    FileHash, WriteRefused, hex, is_executable, resolve, sha256_reader, temp_name,
+    FileHash, WriteRefused, hex, is_executable, name_fold, resolve, sha256_reader, temp_name,
 };
 use crate::folder::{Ignore, Mode, write_atomic};
 use crate::revision::Revision;
@@ -185,10 +186,40 @@ fn is_folder_of(folder: &str, path: &str) -> bool {
     path.len() > folder.len() && path.starts_with(folder) && path.as_bytes()[folder.len()] == b'/'
 }
 
-/// The local fold for matching two paths that may be one file on a case-insensitive volume. It
-/// only proposes a pair; [`same_file`] decides, so it never decides validity.
+/// The local fold for matching two paths that may be one file on a case-insensitive volume: the
+/// same NFC and lowercase fold as publish ([`name_fold`]). It only proposes a pair; [`same_file`]
+/// decides, so it never decides validity.
 fn folded(path: &str) -> String {
-    path.to_lowercase()
+    name_fold(path)
+}
+
+/// Lists the names a folder stores, as the volume reports them. A case-insensitive volume opens
+/// a file by any spelling, but lists the one spelling it stores; this is the seam tests use to
+/// model that.
+pub(crate) type List<'a> = &'a dyn Fn(&Path) -> io::Result<Vec<OsString>>;
+
+/// The names `fs::read_dir` lists.
+fn read_names(path: &Path) -> io::Result<Vec<OsString>> {
+    fs::read_dir(path)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect()
+}
+
+/// Whether every part of `rel` is stored under exactly that spelling: each folder's listing names
+/// the next part as written. On a case-insensitive volume a path can open under a spelling the
+/// volume does not store.
+fn stored_exactly(root: &Path, rel: &str, list: List<'_>) -> bool {
+    let mut folder = root.to_path_buf();
+    for part in rel.split('/') {
+        let Ok(names) = list(&folder) else {
+            return false;
+        };
+        if !names.iter().any(|name| name.as_os_str() == part) {
+            return false;
+        }
+        folder.push(part);
+    }
+    true
 }
 
 /// Whether `a` and `b` name the same file now: one file reached by two spellings, as on a
@@ -214,10 +245,18 @@ fn same_file(_root: &Path, _a: &str, _b: &str) -> bool {
 }
 
 /// Whether a deletion is done although its path is not free: the plan writes a file there under
-/// another spelling (a case-only rename on a case-insensitive volume, `now` being that write's
-/// target), or writes a file under it or at a folder of it (a file⇄folder swap, `now` being
-/// `not_a_file`).
-fn deletion_done(root: &Path, ops: &[Op], op: &Op, now: &Result<Option<FileState>, &str>) -> bool {
+/// another spelling and the volume stores that spelling (a case-only rename on a
+/// case-insensitive volume, `now` being that write's target), or writes a file under it or at a
+/// folder of it (a file⇄folder swap, `now` being `not_a_file`). While the volume still stores the
+/// deleted spelling, the deletion is not done: it runs, guarded by its hash, and the write then
+/// stores the new spelling.
+fn deletion_done(
+    root: &Path,
+    ops: &[Op],
+    op: &Op,
+    now: &Result<Option<FileState>, &str>,
+    list: List<'_>,
+) -> bool {
     if op.target.is_some() {
         return false;
     }
@@ -229,6 +268,7 @@ fn deletion_done(root: &Path, ops: &[Op], op: &Op, now: &Result<Option<FileState
                 && folded(&write.path) == folded(&op.path)
                 && write.target.as_ref().and_then(target_state).as_ref() == Some(state)
                 && same_file(root, &write.path, &op.path)
+                && stored_exactly(root, &write.path, list)
         }),
         Err(code) => {
             *code == "not_a_file"
@@ -239,17 +279,26 @@ fn deletion_done(root: &Path, ops: &[Op], op: &Op, now: &Result<Option<FileState
     }
 }
 
+/// Why a write's path may be taken before the plan's deletions run: a deletion of the same plan
+/// clears it. Each deletion is still guarded by its own hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Clearance {
+    /// The file there is the one a deletion removes under another spelling (one file on a
+    /// case-insensitive volume), so the write may also find this hash (lowercase hexadecimal).
+    SameFile(String),
+    /// A file at a folder of the path, or a folder at the path holding only files the plan
+    /// deletes (a file⇄folder swap).
+    Swap,
+}
+
 /// What may stand at a write's path before the plan's deletions run, because a deletion of the
-/// same plan clears it. `Some(hash)` (lowercase hexadecimal): the file there is the one a
-/// deletion removes under another spelling (one file on a case-insensitive volume), so the write
-/// may also find that hash. `Some("")`: a file at a folder of the path, or a folder at the path
-/// holding only files the plan deletes. Each deletion is still guarded by its own hash.
+/// same plan clears it.
 fn cleared(
     root: &Path,
     ops: &[Op],
     op: &Op,
     now: &Result<Option<FileState>, &'static str>,
-) -> Option<String> {
+) -> Option<Clearance> {
     let deletions = || ops.iter().filter(|delete| delete.target.is_none());
     match now {
         Ok(Some((hash, _))) => {
@@ -261,7 +310,7 @@ fn cleared(
                         && delete.expected.as_deref() == Some(found.as_str())
                         && same_file(root, &delete.path, &op.path)
                 })
-                .then_some(found)
+                .then_some(Clearance::SameFile(found))
         }
         Err("not_a_file") => {
             // A file at a folder of this path, which the plan deletes as it expects.
@@ -270,7 +319,7 @@ fn cleared(
                     && current(root, &delete.path)
                         .is_ok_and(|now| now.map(|(hash, _)| hex(&hash)) == delete.expected)
             });
-            (file_above || folder_cleared(root, ops, &op.path)).then(String::new)
+            (file_above || folder_cleared(root, ops, &op.path)).then_some(Clearance::Swap)
         }
         _ => None,
     }
@@ -321,17 +370,27 @@ fn changed(op: &Op) -> &'static str {
     }
 }
 
-/// Checks every op against the folder and returns what each write may also find at its path
-/// because a deletion of the plan clears it ([`cleared`]).
-fn checked(root: &Path, ops: &[Op]) -> Result<BTreeMap<String, String>, Refusal> {
+/// The plan's deletions, then its writes: the order [`execute`] runs them in.
+fn in_order(ops: &[Op]) -> impl Iterator<Item = &Op> {
+    let (deletions, writes): (Vec<&Op>, Vec<&Op>) = ops.iter().partition(|op| op.target.is_none());
+    deletions.into_iter().chain(writes)
+}
+
+/// Checks every op against the folder, in the order [`execute`] runs them, and returns why each
+/// write may find its path taken because a deletion of the plan clears it ([`cleared`]).
+fn checked(
+    root: &Path,
+    ops: &[Op],
+    list: List<'_>,
+) -> Result<BTreeMap<String, Clearance>, Refusal> {
     let mut allowed = BTreeMap::new();
-    for op in ops {
+    for op in in_order(ops) {
         let refuse = |code| Refusal {
             path: op.path.clone(),
             code,
         };
         let now = current(root, &op.path);
-        if deletion_done(root, ops, op, &now)
+        if deletion_done(root, ops, op, &now, list)
             || now
                 .as_ref()
                 .is_ok_and(|now| done(op, now.as_ref()) || writable(op, now.as_ref()))
@@ -339,9 +398,9 @@ fn checked(root: &Path, ops: &[Op]) -> Result<BTreeMap<String, String>, Refusal>
             continue;
         }
         if op.target.is_some()
-            && let Some(hash) = cleared(root, ops, op, &now)
+            && let Some(clearance) = cleared(root, ops, op, &now)
         {
-            allowed.insert(op.path.clone(), hash);
+            allowed.insert(op.path.clone(), clearance);
             continue;
         }
         now.map_err(refuse)?;
@@ -360,7 +419,12 @@ fn checked(root: &Path, ops: &[Op]) -> Result<BTreeMap<String, String>, Refusal>
 /// Returns the first path that holds neither what was expected nor the target: `path_exists`
 /// when a file is where the plan adds one, `folder_changed` otherwise, or what is in the way.
 pub fn check(root: &Path, ops: &[Op]) -> Result<(), Refusal> {
-    checked(root, ops).map(|_| ())
+    check_listed(root, ops, &read_names)
+}
+
+/// [`check`], with the folder listing `list`.
+pub(crate) fn check_listed(root: &Path, ops: &[Op], list: List<'_>) -> Result<(), Refusal> {
+    checked(root, ops, list).map(|_| ())
 }
 
 /// Carries out a recorded plan. `contents` holds the bytes of every target file by SHA-256
@@ -377,15 +441,24 @@ pub fn execute(
     ops: &[Op],
     contents: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), Refusal> {
-    let allowed = checked(root, ops)?;
-    let (deletions, writes): (Vec<&Op>, Vec<&Op>) = ops.iter().partition(|op| op.target.is_none());
-    for op in deletions.into_iter().chain(writes) {
+    execute_listed(root, ops, contents, &read_names)
+}
+
+/// [`execute`], with the folder listing `list`.
+pub(crate) fn execute_listed(
+    root: &Path,
+    ops: &[Op],
+    contents: &BTreeMap<String, Vec<u8>>,
+    list: List<'_>,
+) -> Result<(), Refusal> {
+    let allowed = checked(root, ops, list)?;
+    for op in in_order(ops) {
         let refuse = |code| Refusal {
             path: op.path.clone(),
             code,
         };
         let now = current(root, &op.path);
-        if deletion_done(root, ops, op, &now) {
+        if deletion_done(root, ops, op, &now, list) {
             continue;
         }
         let now = now.map_err(refuse)?;
@@ -396,10 +469,12 @@ pub fn execute(
         // On a volume where the deleted spelling and this one are two names of one file, the
         // file a deletion left (a hard link) may still be here: only the hash that deletion
         // expected.
-        let also = allowed
-            .get(&op.path)
-            .filter(|hash| !hash.is_empty())
-            .is_some_and(|hash| found.map(|found| hex(&found)).as_ref() == Some(hash));
+        let also = match allowed.get(&op.path) {
+            Some(Clearance::SameFile(hash)) => {
+                found.map(|found| hex(&found)).as_ref() == Some(hash)
+            }
+            Some(Clearance::Swap) | None => false,
+        };
         if !writable(op, now.as_ref()) && !also {
             return Err(refuse(changed(op)));
         }
@@ -432,13 +507,19 @@ pub fn execute(
 }
 
 /// Whether every path of the plan holds its target now. A deletion counts as done when the
-/// plan's write under another spelling holds its target there (one file on a case-insensitive
-/// volume), or when a file⇄folder swap put a folder or file where it was.
+/// plan's write under another spelling holds its target there and the volume stores that
+/// spelling (one file on a case-insensitive volume), or when a file⇄folder swap put a folder or
+/// file where it was.
 #[must_use]
 pub fn matches(root: &Path, ops: &[Op]) -> bool {
+    matches_listed(root, ops, &read_names)
+}
+
+/// [`matches`], with the folder listing `list`.
+pub(crate) fn matches_listed(root: &Path, ops: &[Op], list: List<'_>) -> bool {
     ops.iter().all(|op| {
         let now = current(root, &op.path);
-        deletion_done(root, ops, op, &now) || now.is_ok_and(|now| done(op, now.as_ref()))
+        deletion_done(root, ops, op, &now, list) || now.is_ok_and(|now| done(op, now.as_ref()))
     })
 }
 

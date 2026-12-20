@@ -1049,7 +1049,7 @@ describe("Incoming revisions", () => {
   });
 
   it("says a file of your own is in the way of a new path, without offering to overwrite it", async () => {
-    const sharing: Sharing = { ...BEHIND, incoming: incoming("failed", { errorCode: "path_exists", errorPath: ".env" }) };
+    const sharing: Sharing = { ...BEHIND, incoming: incoming("failed", { errorCode: "path_exists", errorPath: "skills/new/SKILL.md" }) };
     const client = fakeClient({
       list: () => ({ skillSets: [{ ...shared, incoming: "failed" }] }),
       requests: {
@@ -1062,7 +1062,7 @@ describe("Incoming revisions", () => {
     await settle();
     const note = root.querySelector<HTMLElement>(".message")!;
     expect(note.textContent).toContain(
-      "Revision 3 from Ana wasn't applied. .env is already in the folder, and revision 3 now shares it. Move or rename your copy, then Try again.",
+      "Revision 3 from Ana wasn't applied. skills/new/SKILL.md is already in the folder, and revision 3 now shares it. Move or rename your copy, then Try again.",
     );
     expect(note.textContent).not.toContain("changed in");
     expect(buttonNamed("Apply and overwrite my edits")).toBeUndefined();
