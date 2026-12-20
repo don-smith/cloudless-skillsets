@@ -1,5 +1,9 @@
 // Generated from ui-contract.json by cloudless-contract-types. Do not edit.
 
+export type Change = "added" | "modified" | "removed" | "mode";
+
+export type EditsToken = string;
+
 export type ErrorCode = string;
 
 export type File = {
@@ -20,6 +24,39 @@ export type FolderPath = string;
 export type FolderProblem = "folder_missing" | "manifest_invalid" | "unreadable";
 
 export type IgnorePattern = string;
+
+export type Incoming = {
+  readonly "changed": number;
+  readonly "changesScripts": boolean;
+  readonly "errorCode": ErrorCode | null;
+  readonly "errorPath": string | null;
+  readonly "overlapping": readonly string[];
+  readonly "present": number;
+  readonly "progress": ("fetching" | "writing") | null;
+  readonly "revision": RevisionRef;
+  readonly "state": IncomingState;
+  readonly "summary": string;
+  readonly "total": number;
+};
+
+export type IncomingReview = {
+  readonly "acknowledged": boolean;
+  readonly "baseNumber": number;
+  readonly "changes": readonly ReviewChange[];
+  readonly "edits": readonly PathChange[];
+  readonly "editsToken": EditsToken;
+  readonly "folder": FolderPath;
+  readonly "number": number;
+  readonly "overlapping": readonly string[];
+  readonly "publisher": Publisher;
+  readonly "revisionId": RecordId;
+  readonly "scripts": number;
+  readonly "sentAt": number;
+  readonly "state": IncomingState;
+  readonly "summary": string;
+};
+
+export type IncomingState = "held" | "needs_ack" | "applying" | "failed";
 
 export type Join = {
   readonly "errorCode": ErrorCode | null;
@@ -43,6 +80,12 @@ export type PanelLayout = {
 export type PanelLayoutEntry = {
   readonly "collapsed": boolean;
   readonly "width": number;
+};
+
+export type PathChange = {
+  readonly "change": Change;
+  readonly "path": string;
+  readonly "script": boolean;
 };
 
 export type Preview = {
@@ -84,6 +127,16 @@ export type Review = {
   readonly "scripts": number;
 };
 
+export type ReviewChange = {
+  readonly "change": Change;
+  readonly "checked": boolean;
+  readonly "executable": boolean;
+  readonly "path": string;
+  readonly "script": boolean;
+  readonly "secrets": readonly Finding[];
+  readonly "size": number;
+};
+
 export type ReviewFile = {
   readonly "checked": boolean;
   readonly "executable": boolean;
@@ -118,7 +171,9 @@ export type RevisionRef = {
 export type Sharing = {
   readonly "baseNumber": number | null;
   readonly "baseRevisionId": RecordId | null;
+  readonly "edits": number;
   readonly "enabled": boolean;
+  readonly "incoming": Incoming | null;
   readonly "join": Join | null;
   readonly "latest": RevisionRef | null;
   readonly "onLatest": boolean;
@@ -155,8 +210,10 @@ export type SkillSetId = string;
 
 export type SkillSetSummary = {
   readonly "agentEnabled": boolean;
+  readonly "edited": boolean;
   readonly "folder": string | null;
   readonly "id": SkillSetId;
+  readonly "incoming": IncomingState | null;
   readonly "joining": boolean;
   readonly "name": string;
   readonly "problem": FolderProblem | null;
@@ -170,8 +227,21 @@ export type UiState = {
 
 export type PackageContract = {
   readonly requests: {
+    readonly "skillset.acknowledge": { readonly request: {
+        readonly "revisionId": RecordId;
+        readonly "skillSetId": SkillSetId;
+      }; readonly response: Record<string, never> };
     readonly "skillset.agent.set": { readonly request: {
         readonly "enabled": boolean;
+        readonly "skillSetId": SkillSetId;
+      }; readonly response: Record<string, never> };
+    readonly "skillset.apply.dismiss": { readonly request: {
+        readonly "skillSetId": SkillSetId;
+      }; readonly response: Record<string, never> };
+    readonly "skillset.apply.overwrite": { readonly request: {
+        readonly "acknowledgeScripts"?: boolean;
+        readonly "editsToken": EditsToken;
+        readonly "revisionId": RecordId;
         readonly "skillSetId": SkillSetId;
       }; readonly response: Record<string, never> };
     readonly "skillset.create": { readonly request: {
@@ -187,6 +257,9 @@ export type PackageContract = {
         readonly "defaultIgnores": readonly IgnorePattern[];
         readonly "files": readonly File[];
         readonly "ignored": number;
+        readonly "incoming": readonly PathChange[];
+        readonly "incomingNumber": number | null;
+        readonly "localEdits": readonly PathChange[];
         readonly "manifestIgnores": readonly IgnorePattern[];
         readonly "symlinks": readonly string[];
         readonly "truncated": boolean;
@@ -228,6 +301,11 @@ export type PackageContract = {
         readonly "summary": string;
       }; readonly response: {
         readonly "operationId": OperationId;
+      } };
+    readonly "skillset.review": { readonly request: {
+        readonly "skillSetId": SkillSetId;
+      }; readonly response: {
+        readonly "review": IncomingReview;
       } };
     readonly "skillset.revisions": { readonly request: {
         readonly "skillSetId": SkillSetId;

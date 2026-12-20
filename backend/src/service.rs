@@ -556,6 +556,12 @@ pub struct FilesView {
     pub default_ignores: Vec<&'static str>,
     pub manifest_ignores: Vec<String>,
     pub truncated: bool,
+    /// Base revision → folder, for a shared skill set: the unpublished local edits.
+    pub local_edits: Vec<crate::apply::drift::PathChange>,
+    /// Base revision → latest revision, while the latest is not applied.
+    pub incoming: Vec<crate::apply::drift::PathChange>,
+    /// The number of the revision `incoming` leads to.
+    pub incoming_number: Option<u64>,
 }
 
 /// The file index of a skill set, from its latest scan.
@@ -611,6 +617,9 @@ pub fn files(store: &Mutex<Store>, id: &str) -> Result<FilesView, BackendError> 
         default_ignores: crate::folder::DEFAULT_IGNORES.to_vec(),
         manifest_ignores: mapping.manifest_ignore,
         truncated: mapping.truncated || truncated_listing,
+        local_edits: Vec::new(),
+        incoming: Vec::new(),
+        incoming_number: None,
     })
 }
 

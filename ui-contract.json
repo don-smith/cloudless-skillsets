@@ -50,7 +50,9 @@
         "problem",
         "sharing",
         "revision",
-        "joining"
+        "joining",
+        "incoming",
+        "edited"
       ],
       "properties": {
         "id": {
@@ -102,6 +104,19 @@
           ]
         },
         "joining": {
+          "type": "boolean"
+        },
+        "incoming": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/incomingState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "edited": {
           "type": "boolean"
         }
       }
@@ -624,7 +639,9 @@
         "baseNumber",
         "onLatest",
         "publication",
-        "join"
+        "join",
+        "incoming",
+        "edits"
       ],
       "properties": {
         "state": {
@@ -687,6 +704,21 @@
               "type": "null"
             }
           ]
+        },
+        "incoming": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/incoming"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "edits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       }
     },
@@ -863,6 +895,273 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "incomingState": {
+      "type": "string",
+      "enum": [
+        "held",
+        "needs_ack",
+        "applying",
+        "failed"
+      ]
+    },
+    "change": {
+      "type": "string",
+      "enum": [
+        "added",
+        "modified",
+        "removed",
+        "mode"
+      ]
+    },
+    "pathChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "change",
+        "script"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "script": {
+          "type": "boolean"
+        }
+      }
+    },
+    "incoming": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "revision",
+        "summary",
+        "changesScripts",
+        "changed",
+        "overlapping",
+        "progress",
+        "present",
+        "total",
+        "errorCode",
+        "errorPath"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/incomingState"
+        },
+        "revision": {
+          "$ref": "#/$defs/revisionRef"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1120
+        },
+        "changesScripts": {
+          "type": "boolean"
+        },
+        "changed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "overlapping": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "fetching",
+                "writing"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "present": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "errorCode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/errorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "errorPath": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "reviewChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "change",
+        "script",
+        "executable",
+        "size",
+        "secrets",
+        "checked"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "script": {
+          "type": "boolean"
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "secrets": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        },
+        "checked": {
+          "type": "boolean"
+        }
+      }
+    },
+    "editsToken": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "incomingReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revisionId",
+        "number",
+        "sentAt",
+        "publisher",
+        "summary",
+        "baseNumber",
+        "folder",
+        "state",
+        "changes",
+        "scripts",
+        "acknowledged",
+        "edits",
+        "editsToken",
+        "overlapping"
+      ],
+      "properties": {
+        "revisionId": {
+          "$ref": "#/$defs/recordId"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sentAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publisher": {
+          "$ref": "#/$defs/publisher"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1120
+        },
+        "baseNumber": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "folder": {
+          "$ref": "#/$defs/folderPath"
+        },
+        "state": {
+          "$ref": "#/$defs/incomingState"
+        },
+        "changes": {
+          "type": "array",
+          "maxItems": 3000,
+          "items": {
+            "$ref": "#/$defs/reviewChange"
+          }
+        },
+        "scripts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "acknowledged": {
+          "type": "boolean"
+        },
+        "edits": {
+          "type": "array",
+          "maxItems": 3000,
+          "items": {
+            "$ref": "#/$defs/pathChange"
+          }
+        },
+        "editsToken": {
+          "$ref": "#/$defs/editsToken"
+        },
+        "overlapping": {
+          "type": "array",
+          "maxItems": 3000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
         }
       }
     }
@@ -1047,7 +1346,10 @@
           "ignored",
           "defaultIgnores",
           "manifestIgnores",
-          "truncated"
+          "truncated",
+          "localEdits",
+          "incoming",
+          "incomingNumber"
         ],
         "properties": {
           "files": {
@@ -1096,6 +1398,32 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "localEdits": {
+            "type": "array",
+            "maxItems": 3000,
+            "items": {
+              "$ref": "#/$defs/pathChange"
+            }
+          },
+          "incoming": {
+            "type": "array",
+            "maxItems": 3000,
+            "items": {
+              "$ref": "#/$defs/pathChange"
+            }
+          },
+          "incomingNumber": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       }
@@ -1328,6 +1656,104 @@
       }
     },
     "skillset.join.cancel": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillSetId"
+        ],
+        "properties": {
+          "skillSetId": {
+            "$ref": "#/$defs/skillSetId"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    "skillset.review": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillSetId"
+        ],
+        "properties": {
+          "skillSetId": {
+            "$ref": "#/$defs/skillSetId"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "review"
+        ],
+        "properties": {
+          "review": {
+            "$ref": "#/$defs/incomingReview"
+          }
+        }
+      }
+    },
+    "skillset.acknowledge": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillSetId",
+          "revisionId"
+        ],
+        "properties": {
+          "skillSetId": {
+            "$ref": "#/$defs/skillSetId"
+          },
+          "revisionId": {
+            "$ref": "#/$defs/recordId"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    "skillset.apply.overwrite": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillSetId",
+          "revisionId",
+          "editsToken"
+        ],
+        "properties": {
+          "skillSetId": {
+            "$ref": "#/$defs/skillSetId"
+          },
+          "revisionId": {
+            "$ref": "#/$defs/recordId"
+          },
+          "editsToken": {
+            "$ref": "#/$defs/editsToken"
+          },
+          "acknowledgeScripts": {
+            "type": "boolean"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    "skillset.apply.dismiss": {
       "request": {
         "type": "object",
         "additionalProperties": false,

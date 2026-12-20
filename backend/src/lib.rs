@@ -8,6 +8,7 @@
 //! The Package identity and its Port Contract identity come from the Host at run time (see
 //! [`runtime`]). Never write the identity in this source: `npm run check:identity` fails if you do.
 
+pub mod apply;
 pub mod folder;
 pub mod manifest;
 pub mod picker;
@@ -75,6 +76,15 @@ pub const JOIN_PREVIEW: &str = "skillset.join.preview";
 pub const JOIN: &str = "skillset.join";
 /// Gives up a join in progress. Files it wrote stay.
 pub const JOIN_CANCEL: &str = "skillset.join.cancel";
+/// Reviews the latest revision against the copy: the changed files, scripts, possible
+/// secrets, and the local edits an overwrite would replace.
+pub const REVIEW: &str = "skillset.review";
+/// Acknowledges the latest revision's script changes, so it is applied.
+pub const ACKNOWLEDGE: &str = "skillset.acknowledge";
+/// Applies a held revision, replacing the local edits the person confirmed.
+pub const APPLY_OVERWRITE: &str = "skillset.apply.overwrite";
+/// Dismisses an apply that stopped, so the latest revision is decided on again.
+pub const APPLY_DISMISS: &str = "skillset.apply.dismiss";
 /// A shared skill set is mapped by joining it into an empty folder, not by mapping a folder.
 pub const JOIN_REQUIRED: &str = "skillsets.join_required";
 
@@ -224,6 +234,28 @@ struct JoinRequest {
 #[derive(Debug, Serialize)]
 struct JoinResponse {
     folder: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ReviewResponse {
+    review: apply::IncomingReview,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AcknowledgeRequest {
+    skill_set_id: String,
+    revision_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OverwriteRequest {
+    skill_set_id: String,
+    revision_id: String,
+    edits_token: String,
+    #[serde(default)]
+    acknowledge_scripts: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -376,10 +408,17 @@ pub fn router() -> Router<State> {
             .state()
             .sharing
             .as_ref()
-            .map(|sharing| &*sharing.inner);
-        Ok(ListResponse {
-            skill_sets: sharing::view::list(inner, local, &joins),
-        })
+            .map(|sharing| sharing.inner.clone());
+        let mut skill_sets = sharing::view::list(inner.as_deref(), local, &joins);
+        if let Some(inner) = inner {
+            skill_sets = context
+                .blocking(move |_| {
+                    apply::badges(&inner, &mut skill_sets);
+                    Ok(skill_sets)
+                })
+                .await?;
+        }
+        Ok(ListResponse { skill_sets })
     })
     .subscription(CHANGED, |context: Context<State>, _: Empty| async move {
         Ok(changes(context.state()))
@@ -471,8 +510,27 @@ pub fn router() -> Router<State> {
         FILES,
         |context: Context<State>, request: IdRequest| async move {
             let shared = context.state().shared.clone();
+            let inner = context
+                .state()
+                .sharing
+                .as_ref()
+                .map(|sharing| sharing.inner.clone());
             context
-                .blocking(move |_| service::files(&shared.store, &request.skill_set_id))
+                .blocking(move |_| {
+                    let mut files = service::files(&shared.store, &request.skill_set_id)?;
+                    if let Some(assessment) = inner
+                        .map(|inner| apply::assess(&inner, &request.skill_set_id))
+                        .transpose()?
+                        .flatten()
+                    {
+                        if assessment.base.id != assessment.latest.id {
+                            files.incoming_number = Some(assessment.latest.number);
+                            files.incoming = assessment.incoming;
+                        }
+                        files.local_edits = assessment.edits;
+                    }
+                    Ok(files)
+                })
                 .await
         },
     )
@@ -598,6 +656,64 @@ pub fn router() -> Router<State> {
             context
                 .blocking(move |_| sharing::join::cancel(&worker, &request.skill_set_id))
                 .await?;
+            context.state().notify_changed();
+            Ok(Empty {})
+        },
+    )
+    .request(
+        REVIEW,
+        |context: Context<State>, request: IdRequest| async move {
+            let inner = sharing_of(context.state())?;
+            let review = apply::review(&inner, &request.skill_set_id).await?;
+            Ok(ReviewResponse { review })
+        },
+    )
+    .request(
+        ACKNOWLEDGE,
+        |context: Context<State>, request: AcknowledgeRequest| async move {
+            let inner = sharing_of(context.state())?;
+            let worker = inner.clone();
+            context
+                .blocking(move |_| {
+                    apply::acknowledge(&worker, &request.skill_set_id, &request.revision_id)
+                })
+                .await?;
+            inner.wake.notify_one();
+            context.state().notify_changed();
+            Ok(Empty {})
+        },
+    )
+    .request(
+        APPLY_OVERWRITE,
+        |context: Context<State>, request: OverwriteRequest| async move {
+            let inner = sharing_of(context.state())?;
+            let worker = inner.clone();
+            context
+                .blocking(move |cancel| {
+                    apply::overwrite(
+                        &worker,
+                        &request.skill_set_id,
+                        &request.revision_id,
+                        &request.edits_token,
+                        request.acknowledge_scripts,
+                        cancel,
+                    )
+                })
+                .await?;
+            inner.wake.notify_one();
+            context.state().notify_changed();
+            Ok(Empty {})
+        },
+    )
+    .request(
+        APPLY_DISMISS,
+        |context: Context<State>, request: IdRequest| async move {
+            let inner = sharing_of(context.state())?;
+            let worker = inner.clone();
+            context
+                .blocking(move |_| apply::dismiss(&worker, &request.skill_set_id))
+                .await?;
+            inner.wake.notify_one();
             context.state().notify_changed();
             Ok(Empty {})
         },

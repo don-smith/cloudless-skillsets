@@ -24,6 +24,8 @@ pub struct Shared {
     pub changes: broadcast::Sender<()>,
     pub marks: Arc<Marks>,
     pub watches: Watches,
+    /// Wakes the sharing work loop when something changed, such as a folder after a rescan.
+    pub work: tokio::sync::Notify,
 }
 
 impl Shared {
@@ -35,6 +37,7 @@ impl Shared {
             changes,
             watches: Watches::new(marks.clone()),
             marks,
+            work: tokio::sync::Notify::new(),
         }
     }
 
@@ -42,6 +45,7 @@ impl Shared {
     pub fn notify_changed(&self) {
         // Having no subscriber is not an error.
         let _ = self.changes.send(());
+        self.work.notify_one();
     }
 
     /// Watches exactly the mapped folders. Blocks; call it on the blocking pool.

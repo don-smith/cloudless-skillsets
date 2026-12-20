@@ -184,6 +184,9 @@ async fn a_shares_and_publishes_and_b_joins_into_an_empty_folder() {
         "skillsets.nothing_to_publish"
     );
 
+    // B edits its copy, so revision 2 will be held there rather than applied.
+    std::fs::write(b_folder.join("README.md"), "# Kit\n\nMine.\n").unwrap();
+
     // A publishes revision 2 on revision 1.
     std::fs::write(a_folder.join("README.md"), "# Kit\n\nClearer.\n").unwrap();
     a.request(
@@ -208,7 +211,6 @@ async fn a_shares_and_publishes_and_b_joins_into_an_empty_folder() {
         .await;
     assert_eq!(stale["sharing"]["onLatest"], false);
     assert_eq!(stale["sharing"]["baseNumber"], 1);
-    std::fs::write(b_folder.join("README.md"), "# Kit\n\nMine.\n").unwrap();
     let refused = b
         .request(
             "skillset.publish",
@@ -301,6 +303,434 @@ async fn a_join_reports_waiting_for_the_key_and_a_missing_peer() {
     b.until(&id, "the join", |got| got["sharing"]["state"] == "shared")
         .await;
     assert!(b_folder.join("skillset.json").is_file());
+
+    a.harness.dispose().await.unwrap();
+    b.harness.dispose().await.unwrap();
+}
+
+// ----- applying incoming revisions (Phase 4) -----
+
+/// A shares a skill set and B joins it. Returns both nodes, the ID, and both folders.
+async fn shared_and_joined(
+    dir: &Path,
+    world: &std::sync::Arc<World>,
+) -> (Node, Node, String, std::path::PathBuf, std::path::PathBuf) {
+    world.person(ANA, "Ana");
+    world.person(BEN, "Ben");
+    let mut a = Node::start(world, ANA, &data(dir, "a-data")).await;
+    let mut b = Node::start(world, BEN, &data(dir, "b-data")).await;
+    a.sync(world).await;
+    b.sync(world).await;
+    let a_folder = dir.join("a-kit");
+    skill_set_folder(&a_folder, "Kit");
+    std::fs::write(a_folder.join("docs.md"), "docs\n").unwrap();
+    let id = create(&mut a, &a_folder).await;
+    a.request("skillset.share", json!({ "skillSetId": id }))
+        .await
+        .unwrap();
+    a.until(&id, "the share", idle).await;
+    a.sync(world).await;
+    b.sync(world).await;
+    b.until(&id, "B to see it", |got| {
+        got["sharing"]["state"] == "available"
+    })
+    .await;
+    let b_folder = dir.join("b-kit");
+    let review = b
+        .request(
+            "skillset.join.preview",
+            json!({ "skillSetId": id, "path": b_folder.to_string_lossy() }),
+        )
+        .await
+        .unwrap()["review"]
+        .clone();
+    b.request(
+        "skillset.join",
+        json!({ "skillSetId": id, "path": b_folder.to_string_lossy(), "revisionId": review["revisionId"] }),
+    )
+    .await
+    .unwrap();
+    b.until(&id, "the join", |got| {
+        got["sharing"]["state"] == "shared" && got["sharing"]["join"].is_null()
+    })
+    .await;
+    // An ignored file of B's own, which no apply may touch.
+    std::fs::write(b_folder.join(".env"), "TOKEN=bens-own\n").unwrap();
+    (a, b, id, a_folder, b_folder)
+}
+
+/// A publishes what its folder holds now, and both nodes receive it.
+async fn publish(a: &mut Node, b: &mut Node, world: &World, id: &str, summary: &str, number: u64) {
+    a.request(
+        "skillset.publish",
+        json!({ "skillSetId": id, "summary": summary }),
+    )
+    .await
+    .unwrap();
+    a.until(id, "the publish", idle).await;
+    a.sync(world).await;
+    b.sync(world).await;
+    a.until(id, "A on its revision", |got| {
+        got["sharing"]["latest"]["number"] == number && got["sharing"]["onLatest"] == true
+    })
+    .await;
+}
+
+fn on(number: u64) -> impl Fn(&Value) -> bool {
+    move |got: &Value| {
+        got["sharing"]["onLatest"] == true
+            && got["sharing"]["baseNumber"] == number
+            && got["sharing"]["incoming"].is_null()
+    }
+}
+
+#[tokio::test]
+async fn a_plain_change_applies_automatically() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let (mut a, mut b, id, a_folder, b_folder) = shared_and_joined(dir.path(), &world).await;
+
+    // Revision 2 edits the README, removes docs.md and adds a folder: no script changes.
+    std::fs::write(a_folder.join("README.md"), "# Kit\n\nClearer.\n").unwrap();
+    std::fs::remove_file(a_folder.join("docs.md")).unwrap();
+    std::fs::create_dir_all(a_folder.join("guides")).unwrap();
+    std::fs::write(a_folder.join("guides/start.md"), "start\n").unwrap();
+    publish(&mut a, &mut b, &world, &id, "Clearer README", 2).await;
+
+    b.until(&id, "B to apply revision 2 by itself", on(2)).await;
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join("README.md")).unwrap(),
+        "# Kit\n\nClearer.\n"
+    );
+    assert!(!b_folder.join("docs.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join("guides/start.md")).unwrap(),
+        "start\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join(".env")).unwrap(),
+        "TOKEN=bens-own\n",
+        "an ignored path is never touched"
+    );
+    #[cfg(unix)]
+    assert!(support::executable(&b_folder.join("install")));
+    let listed = list(&mut b).await;
+    assert_eq!(listed[0]["incoming"], Value::Null);
+    assert_eq!(listed[0]["edited"], false);
+
+    // Revision 1's files are released once nothing needs them.
+    let first = world.records.lock().unwrap()[0]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !b
+        .blob_calls("release")
+        .iter()
+        .any(|call| call["owner"] == format!("revision:{first}"))
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "revision 1 was not released"
+        );
+        b.harness
+            .request("skillsets.list", json!({}))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let second = world.records.lock().unwrap()[1]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        !b.blob_calls("release")
+            .iter()
+            .any(|call| call["owner"] == format!("revision:{second}")),
+        "the base is kept"
+    );
+
+    a.harness.dispose().await.unwrap();
+    b.harness.dispose().await.unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_script_change_waits_for_acknowledgement() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let (mut a, mut b, id, a_folder, b_folder) = shared_and_joined(dir.path(), &world).await;
+
+    // Revision 2 modifies a script, clears an executable flag and adds a possible secret.
+    std::fs::write(
+        a_folder.join("skills/plan/scripts/cli.mjs"),
+        "console.log(2);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        a_folder.join("config.txt"),
+        "API_TOKEN=abcdefghijklmnopqrstuvwxyz012345\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            a_folder.join("install"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+    }
+    publish(&mut a, &mut b, &world, &id, "New CLI", 2).await;
+
+    let waiting = b
+        .until(&id, "B to wait for acknowledgement", |got| {
+            got["sharing"]["incoming"]["state"] == "needs_ack"
+        })
+        .await;
+    assert_eq!(waiting["sharing"]["incoming"]["revision"]["number"], 2);
+    assert_eq!(
+        waiting["sharing"]["incoming"]["revision"]["publisher"],
+        "Ana"
+    );
+    assert_eq!(waiting["sharing"]["incoming"]["changesScripts"], true);
+    assert_eq!(list(&mut b).await[0]["incoming"], "needs_ack");
+    // Nothing was written meanwhile.
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join("skills/plan/scripts/cli.mjs")).unwrap(),
+        "console.log(1);\n"
+    );
+    // Publishing is refused until revision 2 is applied.
+    std::fs::write(b_folder.join("notes.md"), "a note\n").unwrap();
+    let refused = b
+        .request(
+            "skillset.publish",
+            json!({ "skillSetId": id, "summary": "Mine" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "skillsets.not_on_latest");
+    std::fs::remove_file(b_folder.join("notes.md")).unwrap();
+
+    // The review lists every changed file, marks the scripts and shows the possible secret.
+    let review = b
+        .request("skillset.review", json!({ "skillSetId": id }))
+        .await
+        .unwrap()["review"]
+        .clone();
+    assert_eq!(review["number"], 2);
+    assert_eq!(review["baseNumber"], 1);
+    let changes: Vec<(String, String, bool)> = review["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| {
+            (
+                change["path"].as_str().unwrap().to_owned(),
+                change["change"].as_str().unwrap().to_owned(),
+                change["script"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    let mut expected = vec![
+        ("config.txt".to_owned(), "added".to_owned(), false),
+        (
+            "skills/plan/scripts/cli.mjs".to_owned(),
+            "modified".to_owned(),
+            true,
+        ),
+    ];
+    if cfg!(unix) {
+        expected.insert(1, ("install".to_owned(), "mode".to_owned(), true));
+    }
+    assert_eq!(changes, expected);
+    let secret = review["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|change| change["path"] == "config.txt")
+        .unwrap();
+    assert_eq!(secret["checked"], true);
+    assert_eq!(secret["secrets"][0]["line"], 1);
+    assert!(
+        !review.to_string().contains("abcdefghijklmnop"),
+        "the value is never shown"
+    );
+
+    // Acknowledging a revision that is no longer the latest is refused.
+    assert_eq!(
+        b.request(
+            "skillset.acknowledge",
+            json!({ "skillSetId": id, "revisionId": "0".repeat(64) })
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        "skillsets.revision_changed"
+    );
+    b.request(
+        "skillset.acknowledge",
+        json!({ "skillSetId": id, "revisionId": review["revisionId"] }),
+    )
+    .await
+    .unwrap();
+    b.until(&id, "B to apply revision 2 after acknowledging it", on(2))
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join("skills/plan/scripts/cli.mjs")).unwrap(),
+        "console.log(2);\n"
+    );
+    #[cfg(unix)]
+    assert!(
+        !support::executable(&b_folder.join("install")),
+        "the flag is cleared"
+    );
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join(".env")).unwrap(),
+        "TOKEN=bens-own\n"
+    );
+
+    a.harness.dispose().await.unwrap();
+    b.harness.dispose().await.unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn local_edits_hold_a_revision_until_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let (mut a, mut b, id, a_folder, b_folder) = shared_and_joined(dir.path(), &world).await;
+
+    // B edits the README and adds a file; A publishes revision 2, which also edits the README
+    // and makes a file executable.
+    std::fs::write(b_folder.join("README.md"), "# Kit\n\nBen's.\n").unwrap();
+    std::fs::write(b_folder.join("mine.md"), "added on B\n").unwrap();
+    std::fs::write(a_folder.join("README.md"), "# Kit\n\nAna's.\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            a_folder.join("docs.md"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    publish(&mut a, &mut b, &world, &id, "Ana's README", 2).await;
+
+    let held = b
+        .until(&id, "B to hold revision 2", |got| {
+            got["sharing"]["incoming"]["state"] == "held"
+        })
+        .await;
+    assert_eq!(held["sharing"]["edits"], 2);
+    assert_eq!(
+        held["sharing"]["incoming"]["overlapping"],
+        json!(["README.md"])
+    );
+    let listed = list(&mut b).await;
+    assert_eq!(listed[0]["incoming"], "held");
+    assert_eq!(listed[0]["edited"], true);
+    let files = b
+        .request("skillset.files", json!({ "skillSetId": id }))
+        .await
+        .unwrap();
+    assert_eq!(files["incomingNumber"], 2);
+    assert_eq!(
+        files["localEdits"],
+        json!([
+            { "path": "README.md", "change": "modified", "script": false },
+            { "path": "mine.md", "change": "added", "script": false },
+        ])
+    );
+    // Held: nothing is written, and B cannot publish.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join("README.md")).unwrap(),
+        "# Kit\n\nBen's.\n"
+    );
+    let refused = b
+        .request(
+            "skillset.publish",
+            json!({ "skillSetId": id, "summary": "Mine" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "skillsets.not_on_latest");
+    assert_eq!(refused.details()["latestNumber"], 2);
+
+    // The overwrite needs the token of the edits the person saw.
+    let review = b
+        .request("skillset.review", json!({ "skillSetId": id }))
+        .await
+        .unwrap()["review"]
+        .clone();
+    assert_eq!(review["state"], "held");
+    assert_eq!(review["edits"].as_array().unwrap().len(), 2);
+    std::fs::write(b_folder.join("late.md"), "edited after the review\n").unwrap();
+    let stale = b
+        .request(
+            "skillset.apply.overwrite",
+            json!({ "skillSetId": id, "revisionId": review["revisionId"], "editsToken": review["editsToken"] }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), "skillsets.edits_changed");
+    let review = b
+        .request("skillset.review", json!({ "skillSetId": id }))
+        .await
+        .unwrap()["review"]
+        .clone();
+    assert_eq!(review["edits"].as_array().unwrap().len(), 3);
+    // Making docs.md executable is a script change: the overwrite acknowledges it too.
+    if cfg!(unix) {
+        assert_eq!(
+            b.request(
+                "skillset.apply.overwrite",
+                json!({ "skillSetId": id, "revisionId": review["revisionId"], "editsToken": review["editsToken"] }),
+            )
+            .await
+            .unwrap_err()
+            .code(),
+            "skillsets.acknowledgement_required"
+        );
+    }
+    b.request(
+        "skillset.apply.overwrite",
+        json!({
+            "skillSetId": id,
+            "revisionId": review["revisionId"],
+            "editsToken": review["editsToken"],
+            "acknowledgeScripts": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let applied = b
+        .until(&id, "B to overwrite and apply revision 2", on(2))
+        .await;
+    assert_eq!(applied["sharing"]["edits"], 0);
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join("README.md")).unwrap(),
+        "# Kit\n\nAna's.\n"
+    );
+    assert!(!b_folder.join("mine.md").exists());
+    assert!(!b_folder.join("late.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join(".env")).unwrap(),
+        "TOKEN=bens-own\n"
+    );
+    #[cfg(unix)]
+    assert!(support::executable(&b_folder.join("docs.md")));
+
+    // On the latest revision again, B can publish.
+    std::fs::write(b_folder.join("README.md"), "# Kit\n\nBoth.\n").unwrap();
+    b.request(
+        "skillset.publish",
+        json!({ "skillSetId": id, "summary": "Both" }),
+    )
+    .await
+    .unwrap();
+    b.until(&id, "B's publish", idle).await;
 
     a.harness.dispose().await.unwrap();
     b.harness.dispose().await.unwrap();

@@ -2,7 +2,7 @@
 
 import { isPackageRequestError } from "@cloudless/package-ui-sdk";
 
-import type { FolderProblem, ManifestProblem } from "./contract.generated";
+import type { Change, FolderProblem, ManifestProblem, PathChange } from "./contract.generated";
 
 /** Why a folder cannot be mapped (`skillsets.mapping_refused` `reason`). */
 export const MAPPING_REFUSAL_TEXT: Readonly<Record<string, string>> = {
@@ -88,8 +88,20 @@ export function refusalText(error: unknown, fallback: string): string {
       const latest = typeof details.latestNumber === "number" ? details.latestNumber : null;
       return latest === null
         ? "Your copy is not based on the latest revision, so it cannot be published."
-        : `Can't publish yet: revision ${latest} is newer than your copy. Take revision ${latest} first, then publish.`;
+        : `Can't publish yet: revision ${latest} is newer than your copy. Apply revision ${latest} first, then publish.`;
     }
+    case "skillsets.nothing_incoming":
+      return "Your copy is based on the latest revision already.";
+    case "skillsets.edits_changed":
+      return "Your edits changed since you looked at them. Review them again.";
+    case "skillsets.not_held":
+      return "The latest revision is not held, so there are no edits to overwrite.";
+    case "skillsets.acknowledgement_required":
+      return "This revision changes scripts. Review and acknowledge them first.";
+    case "skillsets.apply_pending":
+      return "The latest revision is being applied already.";
+    case "skillsets.no_failed_apply":
+      return "There is no stopped apply to dismiss.";
     case "skillsets.already_shared":
       return "This skill set is shared already. Publish a revision instead.";
     case "skillsets.not_shared":
@@ -152,4 +164,37 @@ export function formatTime(ms: number): string {
   const date = new Date(ms);
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** A local edit as the Files tab marks it. */
+export function localChangeText(change: Change): string {
+  switch (change) {
+    case "added":
+      return "added here";
+    case "removed":
+      return "removed here";
+    case "mode":
+      return "flag changed here";
+    default:
+      return "edited here";
+  }
+}
+
+/** An incoming change as the Files tab marks it. */
+export function incomingChangeText(change: Change, number: number): string {
+  return `${change === "mode" ? "flag changed" : change} in rev ${number}`;
+}
+
+/** What overwriting does to one local edit. */
+export function overwriteText(edit: PathChange): string {
+  switch (edit.change) {
+    case "added":
+      return "added here — deleted";
+    case "removed":
+      return "removed here — restored";
+    case "mode":
+      return "flag changed here — reset";
+    default:
+      return "edited here — replaced";
+  }
 }

@@ -231,7 +231,10 @@ pub fn cancel(inner: &Inner, skill_set_id: &str) -> Result<(), BackendError> {
     }
 }
 
-async fn read_blob(inner: &Arc<Inner>, blob: &BlobDescriptor) -> Result<Vec<u8>, BackendError> {
+pub(crate) async fn read_blob(
+    inner: &Arc<Inner>,
+    blob: &BlobDescriptor,
+) -> Result<Vec<u8>, BackendError> {
     let mut bytes = Vec::with_capacity(usize::try_from(blob.size).unwrap_or(0));
     while (bytes.len() as u64) < blob.size {
         let chunk = inner

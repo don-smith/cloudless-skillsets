@@ -12,6 +12,7 @@ import {
 } from "@cloudless/package-ui-sdk";
 
 import type {
+  IncomingReview,
   PackageContract,
   Preview,
   Review,
@@ -28,7 +29,10 @@ import {
   folderProblemText,
   formatSize,
   formatTime,
+  incomingChangeText,
   joinProgressText,
+  localChangeText,
+  overwriteText,
   plural,
   refusalText,
 } from "./text";
@@ -103,8 +107,15 @@ type JoinState = {
   error: string;
 };
 
-/** An open sharing dialog: the share confirmation, or the publish summary. */
-type Dialog = { kind: "share"; busy: boolean } | { kind: "publish"; summary: string; busy: boolean };
+/**
+ * An open dialog: the share confirmation, the publish summary, the review of an incoming
+ * revision whose scripts change, or the confirmation that overwrites local edits.
+ */
+type Dialog =
+  | { kind: "share"; busy: boolean }
+  | { kind: "publish"; summary: string; busy: boolean }
+  | { kind: "review"; review: IncomingReview | null; busy: boolean }
+  | { kind: "overwrite"; review: IncomingReview | null; busy: boolean };
 
 const SHARING_LABEL = { private: "Private", shared: "Shared", available: "Available" } as const;
 
@@ -116,6 +127,8 @@ const SKILL_PROBLEM_TEXT = {
   description_missing: "SKILL.md front matter has no description.",
   unreadable: "SKILL.md cannot be read.",
 } as const;
+
+const DANGER = "cloudless-control cloudless-control--secondary is-danger";
 
 const unmappedText = (lastFolder: string | null): string =>
   lastFolder === null ? "Not mapped to a folder." : `Not mapped to a folder. The files are still in ${lastFolder}.`;
@@ -144,6 +157,8 @@ export function mount(context: PackageMountContext): PackageUnmount {
   let dialog: Dialog | null = null;
   let joining: JoinState | null = null;
   let tab: TabId = "readme";
+  /** The Files tab shows only the local edits. */
+  let onlyEdits = false;
   let adding: AddState | null = null;
   let confirmingUnmap = false;
   /** State messages the person closed, so one stays closed until its state changes. */
@@ -190,6 +205,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
   for (const { id, label } of TABS) {
     const tabButton = button(label, () => {
       tab = id;
+      onlyEdits = false;
       confirmingUnmap = false;
       render();
     }, "tab");
@@ -261,6 +277,11 @@ export function mount(context: PackageMountContext): PackageUnmount {
     else if (skillSet.problem === "folder_missing") badge("Folder missing", "badge--warn");
     else if (skillSet.problem !== null) badge("Needs attention", "badge--warn");
     else badge(SHARING_LABEL[skillSet.sharing], "badge--muted");
+    if (skillSet.incoming === "held") badge("Held", "badge--warn");
+    else if (skillSet.incoming === "needs_ack") badge("Scripts", "badge--warn");
+    else if (skillSet.incoming === "failed") badge("Not applied", "badge--warn");
+    else if (skillSet.incoming === "applying") badge("Applying", "badge--muted");
+    if (skillSet.edited && skillSet.incoming !== "held") badge("Edited", "badge--muted");
     if (skillSet.revision !== null) badge(`Revision ${skillSet.revision}`, "badge--muted");
     return row;
   };
@@ -329,6 +350,27 @@ export function mount(context: PackageMountContext): PackageUnmount {
       return [element("p", "cloudless-help", "Not mapped to a folder, so there are no files to show.")];
     }
     if (files === null) return [element("p", "cloudless-help", "Loading files…")];
+    const edits = new Map(files.localEdits.map((change) => [change.path, change]));
+    const incoming = new Map(files.incoming.map((change) => [change.path, change]));
+    const changeTags = (path: string, tags: HTMLElement): void => {
+      const local = edits.get(path);
+      if (local !== undefined) tags.append(element("span", "tag tag--local", localChangeText(local.change)));
+      const coming = incoming.get(path);
+      if (coming !== undefined && files?.incomingNumber != null) {
+        const tag = element("span", "tag tag--incoming", incomingChangeText(coming.change, files.incomingNumber));
+        tag.title = `Revision ${files.incomingNumber} ${coming.change === "mode" ? "changes the executable flag of" : coming.change} this file.`;
+        tags.append(tag);
+      }
+    };
+    const parts: HTMLElement[] = [];
+    if (onlyEdits) {
+      const line = element("p", "filter-line", "Showing your edits only · ");
+      line.append(button("Show all files", () => {
+        onlyEdits = false;
+        render();
+      }, "link-button"));
+      parts.push(line);
+    }
     const table = element("table", "file-table");
     const head = element("thead");
     const headRow = element("tr");
@@ -336,9 +378,12 @@ export function mount(context: PackageMountContext): PackageUnmount {
     head.append(headRow);
     const body = element("tbody");
     for (const file of files.files) {
+      if (onlyEdits && !edits.has(file.path)) continue;
       const row = element("tr");
       row.dataset.path = file.path;
+      if (edits.has(file.path)) row.classList.add("is-local");
       const tags = element("td", "tags");
+      changeTags(file.path, tags);
       if (file.script) {
         const tag = element("span", "tag tag--script", "script");
         tag.title = file.executable ? "Script: the file is executable" : "Script: a script file type";
@@ -352,7 +397,20 @@ export function mount(context: PackageMountContext): PackageUnmount {
       row.append(element("td", "path", file.path), tags, element("td", "size", formatSize(file.size)));
       body.append(row);
     }
-    if (files.files.length === 0) {
+    // Paths that are not in the folder: removed here, or added by the incoming revision.
+    const listed = new Set(files.files.map((file) => file.path));
+    const absent = [...new Set([...edits.keys(), ...(onlyEdits ? [] : incoming.keys())])]
+      .filter((path) => !listed.has(path))
+      .sort();
+    for (const path of absent) {
+      const row = element("tr", edits.has(path) ? "is-local is-absent" : "is-absent");
+      row.dataset.path = path;
+      const tags = element("td", "tags");
+      changeTags(path, tags);
+      row.append(element("td", "path", path), tags, element("td", "size", "—"));
+      body.append(row);
+    }
+    if (files.files.length === 0 && absent.length === 0) {
       const row = element("tr");
       const cell = element("td", "cloudless-help", "No files.");
       cell.colSpan = 3;
@@ -360,7 +418,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
       body.append(row);
     }
     table.append(head, body);
-    const parts: HTMLElement[] = [table];
+    parts.push(table);
 
     const scripts = files.files.filter((file) => file.script).length;
     const secrets = files.files.filter((file) => file.secrets.length > 0).length;
@@ -602,6 +660,8 @@ export function mount(context: PackageMountContext): PackageUnmount {
       const confirm = button("Share", () => void share(selected.id), "cloudless-control");
       confirm.disabled = open.busy;
       actions.append(cancel, confirm);
+    } else if (open.kind === "review" || open.kind === "overwrite") {
+      renderIncomingDialog(box, actions, open, selected);
     } else {
       const latest = sharing.latest;
       const next = (latest?.number ?? 0) + 1;
@@ -642,6 +702,101 @@ export function mount(context: PackageMountContext): PackageUnmount {
     }
     box.append(actions);
     dialogPanel.append(box);
+  };
+
+  /** One row of a review list: the path, how it changes, and its marks. */
+  const reviewItem = (path: string, tags: readonly HTMLElement[], script: boolean): HTMLElement => {
+    const item = element("li", script ? "is-script" : "");
+    item.append(element("code", "", path), ...tags);
+    return item;
+  };
+
+  /** The review of an incoming revision, or the confirmation that overwrites local edits. */
+  const renderIncomingDialog = (
+    box: HTMLElement,
+    actions: HTMLElement,
+    open: Extract<Dialog, { kind: "review" | "overwrite" }>,
+    selected: SkillSetDetail,
+  ): void => {
+    const notNow = button(open.kind === "review" ? "Not now" : "Cancel", () => {
+      dialog = null;
+      render();
+    });
+    const review = open.review;
+    box.setAttribute("aria-label", open.kind === "review" ? "Review revision" : "Overwrite your edits");
+    if (review === null) {
+      box.append(element("p", "cloudless-help", "Loading the changes…"));
+      actions.append(notNow);
+      return;
+    }
+    const scripts = review.changes.filter((change) => change.script);
+    const changeList = (changes: typeof review.changes): HTMLElement => {
+      const list = element("ul", "review-list");
+      for (const change of changes) {
+        const tags: HTMLElement[] = [element("span", "tag tag--incoming", change.change === "mode" ? "flag changed" : change.change)];
+        if (change.script) tags.push(element("span", "tag tag--script", "script"));
+        const item = reviewItem(change.path, tags, change.script);
+        for (const finding of change.secrets) {
+          item.append(element("p", "secret-line", `Possible secret on line ${finding.line}: ${finding.label}`));
+        }
+        list.append(item);
+      }
+      return list;
+    };
+    if (open.kind === "review") {
+      box.append(
+        element("h2", "", `Review revision ${review.number} of ${selected.name}`),
+        element(
+          "p",
+          "cloudless-help",
+          `From ${review.publisher}, sent ${formatTime(review.sentAt)} · signed${review.summary === "" ? "" : ` · “${review.summary}”`}`,
+        ),
+        element(
+          "p",
+          "",
+          `These files will change in ${review.folder}, which is based on revision ${review.baseNumber}. Scripts run on your computer when an agent uses them.`,
+        ),
+        changeList(review.changes),
+      );
+      if (review.changes.some((change) => !change.checked)) {
+        box.append(element("p", "foot", "Files not downloaded yet were not checked for possible secrets."));
+      }
+      box.append(element(
+        "p",
+        "cloudless-help",
+        "Open the files in your editor to read them in full. The revision is not applied until you acknowledge it.",
+      ));
+      const confirm = button("Acknowledge and apply", () => void acknowledge(selected.id, review.revisionId), "cloudless-control");
+      confirm.disabled = open.busy;
+      actions.append(notNow, confirm);
+      return;
+    }
+    box.append(
+      element("h2", "", `Apply revision ${review.number} and overwrite your edits?`),
+      element(
+        "p",
+        "",
+        `Your ${plural(review.edits.length, "unpublished change")} in ${review.folder} will be lost. Ignored files, such as .env, stay as they are.`,
+      ),
+    );
+    const edits = element("ul", "review-list");
+    for (const edit of review.edits) {
+      edits.append(reviewItem(edit.path, [element("span", "tag tag--local", overwriteText(edit))], false));
+    }
+    box.append(edits);
+    if (scripts.length > 0 && !review.acknowledged) {
+      box.append(
+        element(
+          "p",
+          "foot foot--warn",
+          `Revision ${review.number} from ${review.publisher} also changes ${plural(scripts.length, "script")}. Overwriting acknowledges them:`,
+        ),
+        changeList(scripts),
+      );
+    }
+    const confirm = button("Overwrite and apply", () => void overwrite(selected.id, review), DANGER);
+    confirm.disabled = open.busy;
+    actions.append(notNow, confirm);
   };
 
   const renderRevisions = (selected: SkillSetDetail): HTMLElement[] => {
@@ -836,12 +991,97 @@ export function mount(context: PackageMountContext): PackageUnmount {
       );
       return;
     }
+    const incoming = sharing.incoming;
+    const folder = selected.folder ?? "";
+    if (incoming !== null) {
+      const revision = incoming.revision;
+      const from = `Revision ${revision.number} from ${revision.publisher}`;
+      const key = `${incoming.state}:${revision.revisionId}`;
+      const showEdits = button("Show my edits", () => {
+        tab = "files";
+        onlyEdits = true;
+        render();
+      });
+      const overwriteButton = button("Apply and overwrite my edits", () => void openIncoming(selected.id, "overwrite"), DANGER);
+      switch (incoming.state) {
+        case "held": {
+          const overlap = incoming.overlapping.length === 0
+            ? ""
+            : ` It also changes ${incoming.overlapping.join(", ")}, which you edited.`;
+          stateMessage(
+            key,
+            `${from} is waiting. It was sent ${formatTime(revision.sentAt)} and isn't applied, because your copy has ${plural(sharing.edits, "unpublished edit")}.${overlap} To publish your edits, you need revision ${revision.number} first.`,
+            "warning",
+            [
+              showEdits,
+              button("Keep holding", () => {
+                closed.add(`${selected.id}:${key}`);
+                render();
+              }),
+              overwriteButton,
+            ],
+          );
+          return;
+        }
+        case "needs_ack":
+          stateMessage(
+            key,
+            `${from} changes scripts. It was sent ${formatTime(revision.sentAt)}. Review it before it's applied to ${folder}.`,
+            "warning",
+            [button("Review script changes", () => void openIncoming(selected.id, "review"), "cloudless-control")],
+          );
+          return;
+        case "applying":
+          stateMessage(
+            `${key}:${incoming.progress ?? ""}:${incoming.present}`,
+            incoming.progress === "fetching" && incoming.total > 0
+              ? `Applying revision ${revision.number} from ${revision.publisher}: downloading files, ${incoming.present} of ${incoming.total}.`
+              : `Applying revision ${revision.number} from ${revision.publisher} to ${folder}…`,
+            "info",
+          );
+          return;
+        case "failed": {
+          const where = incoming.errorPath === null ? "A file" : incoming.errorPath;
+          stateMessage(
+            `${key}:${incoming.errorPath ?? ""}`,
+            `${from} wasn't applied. ${where} changed in ${folder} while Cloudless was applying it, so Cloudless left it as it is: it never overwrites a change it hasn't seen.`,
+            "warning",
+            [
+              showEdits,
+              overwriteButton,
+              button("Dismiss", () => void dismissApply(selected.id)),
+            ],
+          );
+          return;
+        }
+      }
+    }
     if (sharing.state === "shared" && !sharing.onLatest && sharing.latest !== null) {
       const base = sharing.baseNumber === null ? "" : ` Your copy is based on revision ${sharing.baseNumber}.`;
       stateMessage(
         `behind:${sharing.latest.revisionId}`,
         `Revision ${sharing.latest.number} by ${sharing.latest.publisher} is newer than your copy.${base} You can't publish until your copy is based on the latest revision.`,
         "info",
+      );
+      return;
+    }
+    if (sharing.state === "shared" && sharing.onLatest && sharing.edits > 0 && sharing.baseNumber !== null) {
+      const actions: HTMLElement[] = [button("Show changes", () => {
+        tab = "files";
+        onlyEdits = true;
+        render();
+      })];
+      const publish = sharingAction(selected);
+      if (publish !== null) {
+        publish.textContent = `Publish revision ${sharing.baseNumber + 1}`;
+        publish.className = "cloudless-control";
+        actions.push(publish);
+      }
+      stateMessage(
+        `drift:${sharing.baseRevisionId ?? ""}:${sharing.edits}`,
+        `Your copy differs from revision ${sharing.baseNumber}. ${plural(sharing.edits, "file")} edited, added or removed in ${folder}. Teammates won't get these until you publish.`,
+        "info",
+        actions,
       );
     }
   };
@@ -1014,6 +1254,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
       revisions = null;
       dialog = null;
       joining = null;
+      onlyEdits = false;
       confirmingUnmap = false;
     }
     selectedId = id;
@@ -1155,6 +1396,74 @@ export function mount(context: PackageMountContext): PackageUnmount {
     } catch (error) {
       open.busy = false;
       render();
+      fail(error);
+    }
+  }
+
+  /** Opens the review or overwrite dialog and loads what it lists. */
+  async function openIncoming(id: string, kind: "review" | "overwrite"): Promise<void> {
+    const open: Extract<Dialog, { kind: "review" | "overwrite" }> = { kind, review: null, busy: false };
+    dialog = open;
+    render();
+    try {
+      const answer = await client.request("skillset.review", { skillSetId: id }, { signal: pending.signal });
+      if (dialog !== open) return;
+      open.review = answer.review;
+      render();
+    } catch (error) {
+      if (dialog === open) dialog = null;
+      render();
+      fail(error);
+    }
+  }
+
+  async function acknowledge(id: string, revisionId: string): Promise<void> {
+    if (dialog?.kind !== "review") return;
+    const open = dialog;
+    open.busy = true;
+    render();
+    try {
+      await client.request("skillset.acknowledge", { skillSetId: id, revisionId }, { signal: pending.signal });
+      if (dialog === open) dialog = null;
+      await refresh();
+    } catch (error) {
+      if (dialog === open) dialog = null;
+      render();
+      fail(error);
+    }
+  }
+
+  async function overwrite(id: string, review: IncomingReview): Promise<void> {
+    if (dialog?.kind !== "overwrite") return;
+    const open = dialog;
+    open.busy = true;
+    render();
+    try {
+      await client.request(
+        "skillset.apply.overwrite",
+        {
+          skillSetId: id,
+          revisionId: review.revisionId,
+          editsToken: review.editsToken,
+          acknowledgeScripts: review.changes.some((change) => change.script),
+        },
+        { signal: pending.signal },
+      );
+      if (dialog === open) dialog = null;
+      onlyEdits = false;
+      await refresh();
+    } catch (error) {
+      if (dialog === open) dialog = null;
+      render();
+      fail(error);
+    }
+  }
+
+  async function dismissApply(id: string): Promise<void> {
+    try {
+      await client.request("skillset.apply.dismiss", { skillSetId: id }, { signal: pending.signal });
+      await refresh();
+    } catch (error) {
       fail(error);
     }
   }

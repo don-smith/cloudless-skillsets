@@ -320,13 +320,18 @@ async fn work_loop(inner: Arc<Inner>) {
     let mut backoff = Duration::from_millis(100);
     let mut busy = false;
     loop {
+        // A rescan that found a change wakes the loop too: an edit can hold or free a revision.
         if busy {
             tokio::select! {
                 () = inner.wake.notified() => {}
+                () = inner.shared.work.notified() => {}
                 () = tokio::time::sleep(POLL) => {}
             }
         } else {
-            inner.wake.notified().await;
+            tokio::select! {
+                () = inner.wake.notified() => {}
+                () = inner.shared.work.notified() => {}
+            }
         }
         let outcome = pass(&inner).await;
         match outcome {
@@ -345,17 +350,20 @@ async fn work_loop(inner: Arc<Inner>) {
     }
 }
 
-/// One pass of the work loop. Returns whether a join or publication is still in progress.
+/// One pass of the work loop. Returns whether a join, publication or apply is still in
+/// progress.
 async fn pass(inner: &Arc<Inner>) -> Result<bool, BackendError> {
     let refreshed = refresh(inner).await;
     let retained = reconcile_owners(inner).await;
     let published = publish::recover_intents(inner).await;
     let joined = join::progress_joins(inner).await;
+    let applied = crate::apply::progress(inner).await;
     refreshed?;
     retained?;
     let publishing = published?;
     let joining = joined?;
-    Ok(publishing || joining)
+    let applying = applied?;
+    Ok(publishing || joining || applying)
 }
 
 /// Opens every stored record not opened yet, resolves authors still unknown, and rebuilds the
@@ -478,41 +486,37 @@ pub async fn refresh(inner: &Arc<Inner>) -> Result<(), BackendError> {
     Ok(())
 }
 
-/// Keeps the files of every skill set's latest revision and of every mapping's base retained.
-/// Projection retention is background: a latest revision of at most 8 MiB is fetched; a base
-/// is always fetched. Nothing is released here; Phase 4 owns release.
+/// Keeps the files this Installation needs retained, and releases the rest (ADR 0051
+/// retention, ADR 0059 consequences).
+///
+/// Kept: every mapping's base, every skill set's latest revision (which is also any held
+/// revision), the target of every apply, and the revisions of joins and of publications not
+/// complete yet. A base, an apply target, and a latest revision some mapping is behind are
+/// fetched; any other latest revision is background retention, fetched when it holds at most
+/// 8 MiB. Phase 5 adds the other tips of a split history. Everything else this Installation
+/// retained is released, but only once every stored record has been opened, so a projection
+/// still being built never releases what it has not seen yet.
 ///
 /// # Errors
 ///
 /// Returns the first blob or storage error; the rest are still attempted.
 pub async fn reconcile_owners(inner: &Arc<Inner>) -> Result<(), BackendError> {
     let shared = inner.shared.clone();
-    let bases = blocking(move || {
-        lock(&shared.store)
+    let (bases, in_use, retained) = blocking(move || {
+        let store = lock(&shared.store);
+        let bases = store
             .base_revisions()
-            .map_err(|error| storage_error(&error))
+            .map_err(|error| storage_error(&error))?;
+        let in_use = store
+            .revisions_in_use()
+            .map_err(|error| storage_error(&error))?;
+        let retained = store
+            .retained_owners()
+            .map_err(|error| storage_error(&error))?;
+        Ok((bases, in_use, retained))
     })
     .await?;
-    let wanted: BTreeMap<String, (Revision, bool)> = {
-        let projection = inner
-            .projection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut wanted = BTreeMap::new();
-        for latest in projection.latest_by_skill_set().values() {
-            let total: u64 = latest.revision.files.iter().map(|file| file.size).sum();
-            wanted.insert(
-                latest.id.clone(),
-                (latest.revision.clone(), total <= 8 * 1024 * 1024),
-            );
-        }
-        for base in bases.values() {
-            if let Some(revision) = projection.revisions.get(base) {
-                wanted.insert(base.clone(), (revision.revision.clone(), true));
-            }
-        }
-        wanted
-    };
+    let (wanted, keep) = wanted_revisions(&inner.projection(), &bases, &in_use);
     let mut first_error = None;
     for (id, (revision, fetch)) in wanted {
         let shared = inner.shared.clone();
@@ -532,7 +536,67 @@ pub async fn reconcile_owners(inner: &Arc<Inner>) -> Result<(), BackendError> {
             first_error = Some(error);
         }
     }
+    if inner.opened.load(Ordering::Acquire) {
+        for id in retained.into_iter().filter(|id| !keep.contains(id)) {
+            if let Err(error) = release(inner, &id).await
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+    }
     first_error.map_or(Ok(()), Err)
+}
+
+/// The revisions to retain, with whether to fetch them, and the IDs of every revision to keep
+/// (which includes revisions in use that are not opened yet). A pure function of the
+/// projection, the mappings' bases and the revisions in use.
+#[must_use]
+pub fn wanted_revisions(
+    projection: &Projection,
+    bases: &BTreeMap<String, String>,
+    in_use: &[String],
+) -> (BTreeMap<String, (Revision, bool)>, BTreeSet<String>) {
+    let mut wanted = BTreeMap::new();
+    for (skill_set_id, latest) in projection.latest_by_skill_set() {
+        let total: u64 = latest.revision.files.iter().map(|file| file.size).sum();
+        let behind = bases
+            .get(skill_set_id)
+            .is_some_and(|base| *base != latest.id);
+        wanted.insert(
+            latest.id.clone(),
+            (latest.revision.clone(), behind || total <= 8 * 1024 * 1024),
+        );
+    }
+    for id in bases.values().chain(in_use) {
+        if let Some(revision) = projection.revisions.get(id) {
+            wanted.insert(id.clone(), (revision.revision.clone(), true));
+        }
+    }
+    let keep = wanted
+        .keys()
+        .cloned()
+        .chain(bases.values().cloned())
+        .chain(in_use.iter().cloned())
+        .collect();
+    (wanted, keep)
+}
+
+/// Releases a revision's files and forgets that it was retained.
+///
+/// # Errors
+///
+/// Returns the blob or storage error.
+pub async fn release(inner: &Arc<Inner>, record_id: &str) -> Result<(), BackendError> {
+    inner.blobs.release(&revision_owner(record_id)).await?;
+    let shared = inner.shared.clone();
+    let id = record_id.to_owned();
+    blocking(move || {
+        lock(&shared.store)
+            .owner_released(&id)
+            .map_err(|error| storage_error(&error))
+    })
+    .await
 }
 
 /// Retains a revision's files under its owner and records it.
@@ -558,4 +622,112 @@ pub async fn retain(
             .map_err(|error| storage_error(&error))
     })
     .await
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    use crate::revision::RevisionFile;
+
+    const SET: &str = "abababababababababababababababab";
+    const OTHER: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
+    fn id(n: u8) -> String {
+        format!("{n:064x}")
+    }
+
+    fn projected(skill_set: &str, n: u8, size: u64) -> Projected {
+        Projected {
+            id: id(n),
+            order: format!("{n:082x}"),
+            skill_set_id: skill_set.to_owned(),
+            parent: None,
+            number: u64::from(n),
+            changes_scripts: false,
+            revision: Revision {
+                author: [1; 32],
+                nonce: [n; 16],
+                skill_set_id: [0; 16],
+                sent_at: 1,
+                parent: None,
+                closes: Vec::new(),
+                name: "Kit".to_owned(),
+                summary: String::new(),
+                files: vec![RevisionFile {
+                    path: "README.md".to_owned(),
+                    blob_id: [n; 32],
+                    sha256: [n; 32],
+                    size,
+                    executable: false,
+                }],
+            },
+        }
+    }
+
+    fn projection(revisions: &[Projected]) -> Projection {
+        let mut projection = Projection::default();
+        for revision in revisions {
+            projection
+                .revisions
+                .insert(revision.id.clone(), revision.clone());
+        }
+        projection
+    }
+
+    #[test]
+    fn base_latest_and_revisions_in_use_are_kept_and_the_rest_released() {
+        // Revisions 1 to 4 of one skill set: 1 is old, 2 the base, 3 a join's target, 4 latest.
+        let all = projection(&[
+            projected(SET, 1, 10),
+            projected(SET, 2, 10),
+            projected(SET, 3, 10),
+            projected(SET, 4, 10),
+        ]);
+        let bases = BTreeMap::from([(SET.to_owned(), id(2))]);
+        let in_use = vec![id(3)];
+        let (wanted, keep) = wanted_revisions(&all, &bases, &in_use);
+        assert_eq!(
+            wanted.keys().cloned().collect::<Vec<_>>(),
+            vec![id(2), id(3), id(4)]
+        );
+        assert!(wanted.values().all(|(_, fetch)| *fetch));
+        let retained = [id(1), id(2), id(3), id(4)];
+        let released: Vec<&String> = retained.iter().filter(|id| !keep.contains(*id)).collect();
+        assert_eq!(released, vec![&id(1)]);
+    }
+
+    #[test]
+    fn applying_moves_what_is_kept() {
+        // Once the base is the latest, the old base is released.
+        let all = projection(&[projected(SET, 1, 10), projected(SET, 2, 10)]);
+        let before = wanted_revisions(&all, &BTreeMap::from([(SET.to_owned(), id(1))]), &[]).1;
+        assert!(before.contains(&id(1)) && before.contains(&id(2)));
+        let after = wanted_revisions(&all, &BTreeMap::from([(SET.to_owned(), id(2))]), &[]).1;
+        assert_eq!(after.into_iter().collect::<Vec<_>>(), vec![id(2)]);
+    }
+
+    #[test]
+    fn a_large_latest_is_fetched_only_when_a_copy_is_behind_it() {
+        let big = 9 * 1024 * 1024;
+        let all = projection(&[
+            projected(SET, 1, 10),
+            projected(SET, 2, big),
+            projected(OTHER, 3, big),
+        ]);
+        let (wanted, _) = wanted_revisions(&all, &BTreeMap::from([(SET.to_owned(), id(1))]), &[]);
+        assert!(
+            wanted[&id(2)].1,
+            "a copy is behind it: fetched to be applied"
+        );
+        assert!(!wanted[&id(3)].1, "not mapped here: background retention");
+    }
+
+    #[test]
+    fn a_base_not_opened_yet_is_still_kept() {
+        let all = projection(&[projected(SET, 2, 10)]);
+        let (wanted, keep) =
+            wanted_revisions(&all, &BTreeMap::from([(SET.to_owned(), id(9))]), &[id(8)]);
+        assert!(!wanted.contains_key(&id(9)));
+        assert!(keep.contains(&id(9)) && keep.contains(&id(8)));
+    }
 }

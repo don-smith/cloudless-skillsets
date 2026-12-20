@@ -65,6 +65,8 @@ fn lists_skill_sets_by_name_with_their_folder_when_mapped() {
                 sharing: "private",
                 revision: None,
                 joining: false,
+                incoming: None,
+                edited: false,
             },
             SkillSetSummary {
                 id: ID_A.to_owned(),
@@ -75,6 +77,8 @@ fn lists_skill_sets_by_name_with_their_folder_when_mapped() {
                 sharing: "private",
                 revision: None,
                 joining: false,
+                incoming: None,
+                edited: false,
             },
         ]
     );
@@ -332,7 +336,7 @@ fn a_version_2_database_upgrades_with_no_base_and_no_shared_records() {
         transaction.commit().unwrap();
     }
     let store = Store::open(directory.path()).unwrap();
-    assert_eq!(user_version(directory.path()), 3);
+    assert_eq!(user_version(directory.path()), LATEST_SCHEMA_VERSION);
     assert_eq!(store.base_revision(ID_A).unwrap(), None);
     assert_eq!(store.shared_cursor().unwrap(), None);
     assert!(store.shared_inputs(0).unwrap().is_empty());
@@ -450,4 +454,154 @@ fn a_join_reserves_its_folder_and_becomes_a_mapping() {
     let row = store.skill_set(ID_B).unwrap().unwrap();
     assert_eq!(row.mapping.unwrap().folder, "/joined");
     assert_eq!(store.base_revision(ID_B).unwrap(), Some("e".repeat(64)));
+}
+
+fn op(path: &str) -> crate::apply::executor::Op {
+    crate::apply::executor::Op {
+        path: path.to_owned(),
+        expected: Some("a".repeat(64)),
+        target: Some(crate::apply::executor::Target {
+            sha256: "b".repeat(64),
+            blob_id: "c".repeat(64),
+            size: 3,
+            executable: true,
+        }),
+    }
+}
+
+#[test]
+fn an_apply_survives_a_restart_and_moves_the_base_only_on_completion() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = "e".repeat(64);
+    {
+        let mut store = Store::open(directory.path()).unwrap();
+        store.create(ID_A, "/kit", "Kit", None).unwrap();
+        store
+            .connection
+            .execute(
+                "UPDATE mappings SET base_revision = ?1 WHERE skill_set_id = ?2",
+                params!["d".repeat(64), ID_A],
+            )
+            .unwrap();
+        store
+            .start_apply(ID_A, "/kit", &target, "apply", None)
+            .unwrap();
+        assert!(matches!(
+            store.start_apply(ID_A, "/kit", &target, "overwrite", Some(&[op("x")])),
+            Err(StoreError::Conflict)
+        ));
+        assert!(store.apply_progress(ID_A, 1, 2).unwrap());
+        assert!(!store.apply_progress(ID_A, 1, 2).unwrap());
+        // Writing starts only after the intended result is recorded.
+        store.apply_writing(ID_A, &[op("README.md")]).unwrap();
+    }
+    // A restart finds the plan as it was recorded.
+    let mut store = Store::open(directory.path()).unwrap();
+    let apply = store.apply_of(ID_A).unwrap().unwrap();
+    assert_eq!(apply.state, "writing");
+    assert_eq!(apply.ops, Some(vec![op("README.md")]));
+    assert_eq!(store.base_revision(ID_A).unwrap(), Some("d".repeat(64)));
+    assert!(store.revisions_in_use().unwrap().contains(&target));
+    store.acknowledge(ID_A, &target).unwrap();
+    store.complete_apply(ID_A, &target).unwrap();
+    assert_eq!(store.base_revision(ID_A).unwrap(), Some(target.clone()));
+    assert!(store.apply_of(ID_A).unwrap().is_none());
+    assert!(!store.acknowledged(ID_A, &target).unwrap());
+    assert!(matches!(
+        store.complete_apply(ID_A, &target),
+        Err(StoreError::Conflict)
+    ));
+}
+
+#[test]
+fn a_failed_apply_is_kept_until_dismissed_or_replaced() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(directory.path()).unwrap();
+    store.create(ID_A, "/kit", "Kit", None).unwrap();
+    let target = "e".repeat(64);
+    store
+        .start_apply(ID_A, "/kit", &target, "apply", None)
+        .unwrap();
+    assert!(!store.drop_apply(ID_A, true).unwrap(), "only a failed one");
+    store.fail_apply(ID_A, "folder_changed", "run.sh").unwrap();
+    let failed = store.apply_of(ID_A).unwrap().unwrap();
+    assert_eq!(failed.state, "failed");
+    assert_eq!(failed.error_path.as_deref(), Some("run.sh"));
+    // An overwrite replaces the failed apply.
+    store
+        .start_apply(ID_A, "/kit", &target, "overwrite", Some(&[op("run.sh")]))
+        .unwrap();
+    let replaced = store.apply_of(ID_A).unwrap().unwrap();
+    assert_eq!(
+        (replaced.kind.as_str(), replaced.state.as_str()),
+        ("overwrite", "fetching")
+    );
+    store.fail_apply(ID_A, "folder_changed", "").unwrap();
+    assert!(store.drop_apply(ID_A, true).unwrap());
+    assert!(store.apply_of(ID_A).unwrap().is_none());
+}
+
+#[test]
+fn acknowledgements_are_per_skill_set_and_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(directory.path()).unwrap();
+    store.create(ID_A, "/a", "A", None).unwrap();
+    store.create(ID_B, "/b", "B", None).unwrap();
+    store.acknowledge(ID_A, &"1".repeat(64)).unwrap();
+    store.acknowledge(ID_A, &"1".repeat(64)).unwrap();
+    assert!(store.acknowledged(ID_A, &"1".repeat(64)).unwrap());
+    assert!(!store.acknowledged(ID_A, &"2".repeat(64)).unwrap());
+    assert!(!store.acknowledged(ID_B, &"1".repeat(64)).unwrap());
+}
+
+#[test]
+fn released_owners_are_forgotten() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    store.owner_retained(&"1".repeat(64), true).unwrap();
+    store.owner_retained(&"2".repeat(64), false).unwrap();
+    assert_eq!(
+        store.retained_owners().unwrap(),
+        vec!["1".repeat(64), "2".repeat(64)]
+    );
+    store.owner_released(&"1".repeat(64)).unwrap();
+    assert_eq!(store.retained_owners().unwrap(), vec!["2".repeat(64)]);
+    assert_eq!(store.owner(&"1".repeat(64)).unwrap(), None);
+}
+
+#[test]
+fn a_version_3_database_upgrades_keeping_its_base_with_no_apply() {
+    let directory = tempfile::tempdir().unwrap();
+    let base = "d".repeat(64);
+    {
+        let mut raw = Connection::open(directory.path().join(DATABASE_NAME)).unwrap();
+        let transaction = raw.transaction().unwrap();
+        for migration in [
+            include_str!("../../migrations/0001_init.sql"),
+            include_str!("../../migrations/0002_private_skill_sets.sql"),
+            include_str!("../../migrations/0003_sharing.sql"),
+        ] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction.pragma_update(None, "user_version", 3).unwrap();
+        transaction
+            .execute(
+                "INSERT INTO skill_sets (id, name, created_at) VALUES (?1, 'Old', 1)",
+                params![ID_A],
+            )
+            .unwrap();
+        transaction
+            .execute(
+                "INSERT INTO mappings (skill_set_id, folder, mapped_at, base_revision)
+                 VALUES (?1, '/old', 1, ?2)",
+                params![ID_A, base],
+            )
+            .unwrap();
+        transaction.commit().unwrap();
+    }
+    let store = Store::open(directory.path()).unwrap();
+    assert_eq!(user_version(directory.path()), LATEST_SCHEMA_VERSION);
+    assert_eq!(store.base_revision(ID_A).unwrap(), Some(base.clone()));
+    assert!(store.apply_of(ID_A).unwrap().is_none());
+    assert!(!store.acknowledged(ID_A, &base).unwrap());
 }

@@ -5,6 +5,7 @@
 //! flag, possible secrets), and its own settings. The files of a skill set stay in its folder;
 //! their contents are never copied here.
 
+mod applying;
 pub mod migration;
 mod sharing;
 mod skill_sets;
@@ -17,6 +18,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 use serde::Serialize;
 
+pub use applying::ApplyRow;
 pub use migration::{LATEST_SCHEMA_VERSION, MigrationError};
 pub use sharing::{Capture, CapturedFile, Delivered, Intent, JoinRow, SealedInput};
 pub use skill_sets::{IndexedFile, MappingError, MappingRow, ScanRecord, SkillSetRow};
@@ -81,6 +83,11 @@ pub struct SkillSetSummary {
     pub revision: Option<u64>,
     /// A join is downloading it into a folder.
     pub joining: bool,
+    /// What waits for the latest revision of a shared skill set mapped here: `held`,
+    /// `needs_ack`, `applying` or `failed`. `None` in step.
+    pub incoming: Option<&'static str>,
+    /// The mapped folder differs from the revision it is based on.
+    pub edited: bool,
 }
 
 /// The open database.
@@ -126,6 +133,8 @@ impl Store {
                 sharing: "private",
                 revision: None,
                 joining: false,
+                incoming: None,
+                edited: false,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

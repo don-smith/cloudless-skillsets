@@ -13,7 +13,13 @@ This version has private skill sets, and sharing, publishing and joining. You ad
 - **Join** takes a skill set another Member shared into an empty or new folder. You review the files first, with the scripts and possible secrets marked. Cloudless downloads every file, checks its SHA-256 hash, and writes it with its executable flag.
 - **Revisions** lists every revision: its number, who published it, when it was sent, its summary, whether it changes scripts, and that it is signed.
 
-Sharing needs the Workspace's key for skill set content. The person who created the Workspace makes that key when they install this Package once. Until then, the page says so, and the skill set stays private and keeps working for your agents. Taking a newer revision into a copy you already have comes in a later version.
+Sharing needs the Workspace's key for skill set content. The person who created the Workspace makes that key when they install this Package once. Until then, the page says so, and the skill set stays private and keeps working for your agents. When a newer revision arrives, the Package compares your copy with the revision it is based on (paths, content and executable flags; ignored paths such as `.env` are not compared or touched):
+
+- **Held.** Your copy has unpublished edits, so the revision waits. You can keep holding it, or apply it and overwrite your edits after confirming the list of what is lost.
+- **Waiting for acknowledgement.** The change adds, removes or modifies a script, or changes an executable flag. A review lists every changed file, marks the scripts and shows possible secrets; the revision is applied once you acknowledge it. The acknowledgement is kept on this computer only.
+- **Applied automatically** in every other case. Files are written atomically with their executable flags, and a file that changed while it was being applied is never overwritten.
+
+You can publish only once the latest revision is applied.
 
 The revision record format is in [`backend/REVISION_FORMAT.md`](backend/REVISION_FORMAT.md).
 

@@ -8,7 +8,7 @@ import uiContract from "../../ui-contract.json";
 import type { PackageValue } from "@cloudless/package-ui-sdk";
 import { describe, expect, it } from "vitest";
 
-import type { PackageContract, Preview, Review, Revision, Sharing, SkillSetDetail, SkillSetSummary, UiState } from "./contract.generated";
+import type { IncomingReview, PackageContract, Preview, Review, Revision, Sharing, SkillSetDetail, SkillSetSummary, UiState } from "./contract.generated";
 import { mount } from "./index";
 import { renderMarkdown, safeLink } from "./markdown";
 
@@ -30,6 +30,8 @@ const MYFLOW: SkillSetSummary = {
   sharing: "private",
   revision: null,
   joining: false,
+  incoming: null,
+  edited: false,
 };
 const DESIGN: SkillSetSummary = {
   id: "fedcba9876543210fedcba9876543210",
@@ -40,6 +42,8 @@ const DESIGN: SkillSetSummary = {
   sharing: "private",
   revision: null,
   joining: false,
+  incoming: null,
+  edited: false,
 };
 
 const PRIVATE: Sharing = {
@@ -51,6 +55,8 @@ const PRIVATE: Sharing = {
   onLatest: false,
   publication: null,
   join: null,
+  incoming: null,
+  edits: 0,
 };
 const R1 = "1".repeat(64);
 const R2 = "2".repeat(64);
@@ -86,6 +92,9 @@ const FILES: FilesResponse = {
   defaultIgnores: [".git/", "node_modules/", ".DS_Store", "*.log", ".env", ".env.*"],
   manifestIgnores: ["*.tmp"],
   truncated: false,
+  localEdits: [],
+  incoming: [],
+  incomingNumber: null,
 };
 
 const READY: Preview = {
@@ -810,5 +819,208 @@ describe("Markdown rendering", () => {
     expect(html).not.toContain("<img");
     expect(html).not.toContain("<a ");
     expect(html).toContain("&lt;img");
+  });
+});
+
+describe("Incoming revisions", () => {
+  const R3 = "3".repeat(64);
+  const shared: SkillSetSummary = { ...MYFLOW, sharing: "shared", revision: 3 };
+  const BEHIND: Sharing = {
+    ...PRIVATE,
+    state: "shared",
+    latest: { ...LATEST, revisionId: R3, number: 3 },
+    baseRevisionId: R2,
+    baseNumber: 2,
+    onLatest: false,
+  };
+  const incoming = (state: "held" | "needs_ack" | "applying" | "failed", overrides: Partial<NonNullable<Sharing["incoming"]>> = {}) => ({
+    state,
+    revision: { ...LATEST, revisionId: R3, number: 3 },
+    summary: "New CLI",
+    changesScripts: state === "needs_ack",
+    changed: 2,
+    overlapping: [],
+    progress: null,
+    present: 0,
+    total: 0,
+    errorCode: null,
+    errorPath: null,
+    ...overrides,
+  });
+  const REVIEW: IncomingReview = {
+    revisionId: R3,
+    number: 3,
+    sentAt: LATEST.sentAt,
+    publisher: "Ana",
+    summary: "New CLI",
+    baseNumber: 2,
+    folder: "/home/someone/myflow",
+    state: "needs_ack",
+    changes: [
+      { path: "config.txt", change: "added", script: false, executable: false, size: 40, secrets: [{ line: 1, label: "Assigned token" }], checked: true },
+      { path: "skills/plan/scripts/cli.mjs", change: "modified", script: true, executable: false, size: 20, secrets: [], checked: false },
+    ],
+    scripts: 1,
+    acknowledged: false,
+    edits: [],
+    editsToken: "e".repeat(64),
+    overlapping: [],
+  };
+
+  it("holds a revision while the copy has edits, and overwrites them only after confirming the list", async () => {
+    const held: Sharing = { ...BEHIND, edits: 2, incoming: incoming("held", { overlapping: ["README.md"] }) };
+    const review: IncomingReview = {
+      ...REVIEW,
+      state: "held",
+      edits: [
+        { path: "README.md", change: "modified", script: false },
+        { path: "mine.md", change: "added", script: false },
+      ],
+      overlapping: ["README.md"],
+    };
+    const client = fakeClient({
+      list: () => ({ skillSets: [{ ...shared, incoming: "held", edited: true }] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: held }),
+        "skillset.revisions": () => ({ revisions: [], truncated: false }),
+        "skillset.files": () => ({
+          ...FILES,
+          localEdits: review.edits,
+          incoming: [{ path: "README.md", change: "modified", script: false }, { path: "new.md", change: "added", script: false }],
+          incomingNumber: 3,
+        }),
+        "skillset.review": () => ({ review }),
+        "skillset.apply.overwrite": () => ({}),
+      },
+    });
+    const { root, unmount, buttonNamed, panelText } = setup(client);
+    await settle();
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedHeldRevision 3");
+    const note = root.querySelector<HTMLElement>(".message")!;
+    expect(note.textContent).toContain("Revision 3 from Ana is waiting.");
+    expect(note.textContent).toContain("isn't applied, because your copy has 2 unpublished edits. It also changes README.md, which you edited.");
+    expect(note.textContent).toContain("To publish your edits, you need revision 3 first.");
+
+    // Show my edits: the Files tab, only the edits, marked.
+    buttonNamed("Show my edits")!.click();
+    const rows = [...root.querySelectorAll<HTMLElement>(".file-table tbody tr")];
+    expect(rows.map((row) => row.dataset.path)).toEqual(["README.md", "mine.md"]);
+    expect(rows[0]!.textContent).toContain("edited here");
+    expect(rows[0]!.textContent).toContain("modified in rev 3");
+    expect(rows[1]!.textContent).toContain("added here");
+    expect(panelText()).toContain("Showing your edits only");
+    buttonNamed("Show all files")!.click();
+    expect(root.querySelector('.file-table tr[data-path="new.md"]')?.textContent).toContain("added in rev 3");
+
+    buttonNamed("Apply and overwrite my edits")!.click();
+    await settle();
+    const dialog = root.querySelector<HTMLElement>('[aria-label="Overwrite your edits"]')!;
+    expect(dialog.querySelector("h2")?.textContent).toBe("Apply revision 3 and overwrite your edits?");
+    expect(dialog.textContent).toContain("Your 2 unpublished changes in /home/someone/myflow will be lost.");
+    expect(dialog.textContent).toContain("README.mdedited here — replaced");
+    expect(dialog.textContent).toContain("mine.mdadded here — deleted");
+    expect(dialog.textContent).toContain("also changes 1 script. Overwriting acknowledges them");
+    buttonNamed("Overwrite and apply")!.click();
+    await settle();
+    expect(client.calls.find(({ operation }) => operation === "skillset.apply.overwrite")?.payload).toEqual({
+      skillSetId: MYFLOW.id,
+      revisionId: R3,
+      editsToken: "e".repeat(64),
+      acknowledgeScripts: true,
+    });
+
+    // Keep holding closes the message until the state changes.
+    buttonNamed("Keep holding")!.click();
+    expect(root.querySelector(".message")).toBeNull();
+
+    await unmount();
+  });
+
+  it("waits for acknowledgement of script changes and lists the files, scripts and possible secrets", async () => {
+    const waiting: Sharing = { ...BEHIND, incoming: incoming("needs_ack") };
+    const client = fakeClient({
+      list: () => ({ skillSets: [{ ...shared, incoming: "needs_ack" }] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: waiting }),
+        "skillset.revisions": () => ({ revisions: [], truncated: false }),
+        "skillset.review": () => ({ review: REVIEW }),
+        "skillset.acknowledge": () => ({}),
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedScriptsRevision 3");
+    expect(root.querySelector(".message")?.textContent).toContain(
+      "Revision 3 from Ana changes scripts.",
+    );
+    buttonNamed("Review script changes")!.click();
+    await settle();
+    const dialog = root.querySelector<HTMLElement>('[aria-label="Review revision"]')!;
+    expect(dialog.querySelector("h2")?.textContent).toBe("Review revision 3 of MyFlow");
+    expect(dialog.textContent).toContain("From Ana");
+    expect(dialog.textContent).toContain("“New CLI”");
+    const items = [...dialog.querySelectorAll<HTMLElement>(".review-list li")];
+    expect(items.map((item) => item.querySelector("code")?.textContent)).toEqual(["config.txt", "skills/plan/scripts/cli.mjs"]);
+    expect(items[0]!.querySelector(".secret-line")?.textContent).toBe("Possible secret on line 1: Assigned token");
+    expect(items[1]!.classList.contains("is-script")).toBe(true);
+    expect(dialog.textContent).toContain("Files not downloaded yet were not checked for possible secrets.");
+    buttonNamed("Acknowledge and apply")!.click();
+    await settle();
+    expect(client.calls.find(({ operation }) => operation === "skillset.acknowledge")?.payload).toEqual({
+      skillSetId: MYFLOW.id,
+      revisionId: R3,
+    });
+
+    await unmount();
+  });
+
+  it("says when a revision is being applied, and when one stopped at a changed file", async () => {
+    let sharing: Sharing = { ...BEHIND, incoming: incoming("applying", { progress: "fetching", present: 1, total: 3 }) };
+    const client = fakeClient({
+      list: () => ({ skillSets: [{ ...shared, incoming: sharing.incoming?.state ?? null }] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing }),
+        "skillset.revisions": () => ({ revisions: [], truncated: false }),
+        "skillset.apply.dismiss": () => ({}),
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    expect(root.querySelector(".message")?.textContent).toContain(
+      "Applying revision 3 from Ana: downloading files, 1 of 3.",
+    );
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedApplyingRevision 3");
+    sharing = { ...BEHIND, incoming: incoming("failed", { errorCode: "folder_changed", errorPath: "run.sh" }) };
+    window.dispatchEvent(new Event("focus"));
+    await settle();
+    const note = root.querySelector<HTMLElement>(".message")!;
+    expect(note.textContent).toContain("Revision 3 from Ana wasn't applied. run.sh changed in /home/someone/myflow");
+    expect(note.textContent).toContain("it never overwrites a change it hasn't seen.");
+    buttonNamed("Dismiss")!.click();
+    await settle();
+    expect(client.calls.some(({ operation }) => operation === "skillset.apply.dismiss")).toBe(true);
+
+    await unmount();
+  });
+
+  it("shows local edits on the latest revision with a Publish button", async () => {
+    const edited: Sharing = { ...SHARED, edits: 1 };
+    const client = fakeClient({
+      list: () => ({ skillSets: [{ ...shared, revision: 2, edited: true }] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: edited }),
+        "skillset.revisions": () => ({ revisions: [], truncated: false }),
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedEditedRevision 2");
+    expect(root.querySelector(".message")?.textContent).toContain(
+      "Your copy differs from revision 2. 1 file edited, added or removed in /home/someone/myflow. Teammates won't get these until you publish.",
+    );
+    buttonNamed("Publish revision 3")!.click();
+    expect(root.querySelector('[aria-label="Publish"] h2')?.textContent).toBe("Publish revision 3 of MyFlow");
+
+    await unmount();
   });
 });

@@ -110,6 +110,23 @@ export const PACKAGE_STYLES = `
   }
   .tag--script { color: var(--cloudless-color-accent); }
   .tag--secret { color: var(--cloudless-color-danger); cursor: help; }
+  .tag--local { color: var(--cloudless-color-text); }
+  .tag--incoming { color: var(--cloudless-color-text-muted); }
+
+  /* Buttons that lose work: the danger color on the border and text only. */
+  .is-danger { border-color: var(--cloudless-color-danger); color: var(--cloudless-color-danger); }
+  .link-button {
+    padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer;
+    text-decoration: underline; text-decoration-color: var(--cloudless-color-accent);
+  }
+
+  /* Review and overwrite lists */
+  .review-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .25rem; max-height: 18rem; overflow: auto; }
+  .review-list li { padding: .2rem .3rem; border-left: 2px solid transparent; font-size: .82rem; overflow-wrap: anywhere; }
+  .review-list li.is-script { border-left-color: var(--cloudless-color-accent); }
+  .review-list code { font-family: var(--cloudless-font-mono); }
+  .secret-line { margin-top: .15rem; color: var(--cloudless-color-danger); font-size: .78rem; }
+  .filter-line { margin-bottom: .4rem; color: var(--cloudless-color-text-muted); font-size: .8rem; }
 
   /* README */
   .readme { line-height: 1.55; max-width: 48rem; overflow-wrap: anywhere; }
@@ -144,6 +161,8 @@ export const PACKAGE_STYLES = `
   .file-table .path { font-family: var(--cloudless-font-mono); font-size: .8rem; word-break: break-all; }
   .file-table .size { text-align: right; color: var(--cloudless-color-text-muted); white-space: nowrap; }
   .file-table .tags { white-space: nowrap; }
+  .file-table tr.is-local .path { font-weight: 600; }
+  .file-table tr.is-absent .path { color: var(--cloudless-color-text-muted); text-decoration: line-through; }
   .foot { margin-top: .5rem; color: var(--cloudless-color-text-muted); font-size: .75rem; overflow-wrap: anywhere; }
   .foot code { font-family: var(--cloudless-font-mono); }
   .foot--warn { color: var(--cloudless-color-danger); }

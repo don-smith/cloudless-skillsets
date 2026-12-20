@@ -102,6 +102,8 @@ pub fn list(
             sharing: "available",
             revision: Some(revision.number),
             joining: joining(id),
+            incoming: None,
+            edited: false,
         });
     }
     local.sort_by(|a, b| {
@@ -151,6 +153,33 @@ pub struct SharingView {
     pub on_latest: bool,
     pub publication: Option<PublicationView>,
     pub join: Option<JoinView>,
+    /// What waits for the latest revision, when the copy is not based on it.
+    pub incoming: Option<IncomingView>,
+    /// How many paths differ between the folder and its base revision.
+    pub edits: u64,
+}
+
+/// The latest revision while the copy is not based on it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingView {
+    /// `held` (local edits), `needs_ack` (scripts change), `applying`, or `failed` (an apply
+    /// stopped at a path that changed or could not be written).
+    pub state: &'static str,
+    pub revision: RevisionRef,
+    pub summary: String,
+    /// The change from the base changes a script.
+    pub changes_scripts: bool,
+    /// How many paths the change from the base touches.
+    pub changed: u64,
+    /// Paths edited here that the revision changes too, at most 20.
+    pub overlapping: Vec<String>,
+    /// While applying: `fetching` or `writing`.
+    pub progress: Option<String>,
+    pub present: u64,
+    pub total: u64,
+    pub error_code: Option<String>,
+    pub error_path: Option<String>,
 }
 
 impl SharingView {
@@ -166,6 +195,8 @@ impl SharingView {
             on_latest: false,
             publication: None,
             join: None,
+            incoming: None,
+            edits: 0,
         }
     }
 }
@@ -210,11 +241,50 @@ pub async fn sharing(inner: &Arc<Inner>, skill_set_id: &str) -> Result<SharingVi
                 .map(|revision| revision.number),
         )
     };
+    let worker = inner.clone();
+    let id = skill_set_id.to_owned();
+    let assessment = super::blocking(move || crate::apply::assess(&worker, &id)).await?;
     let names = if latest.is_some() {
         Some(names(inner).await)
     } else {
         None
     };
+    let label = |key: &[u8]| {
+        names
+            .as_ref()
+            .map(|names| names.label(&crate::folder::codec::hex(key)))
+            .unwrap_or_default()
+    };
+    let incoming = assessment.as_ref().and_then(|assessment| {
+        let state = assessment.state()?;
+        let latest = &assessment.latest;
+        let apply = assessment.apply.as_ref();
+        Some(IncomingView {
+            state,
+            revision: RevisionRef {
+                revision_id: latest.id.clone(),
+                number: latest.number,
+                sent_at: latest.revision.sent_at,
+                publisher: label(&latest.revision.author),
+            },
+            summary: latest.revision.summary.clone(),
+            changes_scripts: assessment.incoming.iter().any(|change| change.script),
+            changed: assessment.incoming.len() as u64,
+            overlapping: assessment.overlapping().into_iter().take(20).collect(),
+            progress: apply
+                .filter(|apply| apply.state != "failed")
+                .map(|apply| apply.state.clone()),
+            present: apply.map_or(0, |apply| apply.present),
+            total: apply.map_or(0, |apply| apply.total),
+            error_code: apply.and_then(|apply| apply.error_code.clone()),
+            error_path: apply
+                .and_then(|apply| apply.error_path.clone())
+                .filter(|path| !path.is_empty()),
+        })
+    });
+    let edits = assessment
+        .as_ref()
+        .map_or(0, |assessment| assessment.edits.len() as u64);
     let state = match (&latest, mapped) {
         (None, _) => "private",
         (Some(_), true) => "shared",
@@ -227,10 +297,7 @@ pub async fn sharing(inner: &Arc<Inner>, skill_set_id: &str) -> Result<SharingVi
             .as_ref()
             .is_some_and(|latest| base.as_deref() == Some(latest.id.as_str())),
         latest: latest.map(|latest| RevisionRef {
-            publisher: names
-                .as_ref()
-                .map(|names| names.label(&crate::folder::codec::hex(&latest.revision.author)))
-                .unwrap_or_default(),
+            publisher: label(&latest.revision.author),
             revision_id: latest.id,
             number: latest.number,
             sent_at: latest.revision.sent_at,
@@ -246,6 +313,8 @@ pub async fn sharing(inner: &Arc<Inner>, skill_set_id: &str) -> Result<SharingVi
             total: join.total,
             error_code: join.error_code,
         }),
+        incoming,
+        edits,
     })
 }
 
