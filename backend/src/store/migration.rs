@@ -7,10 +7,13 @@
 use rusqlite::{Connection, TransactionBehavior};
 
 /// The schema version this build writes.
-pub const LATEST_SCHEMA_VERSION: i64 = 1;
+pub const LATEST_SCHEMA_VERSION: i64 = 2;
 
 /// Each version's migration, in order. Entry `n` brings version `n` to version `n + 1`.
-const MIGRATIONS: [&str; 1] = [include_str!("../../migrations/0001_init.sql")];
+const MIGRATIONS: [&str; 2] = [
+    include_str!("../../migrations/0001_init.sql"),
+    include_str!("../../migrations/0002_private_skill_sets.sql"),
+];
 
 /// Why the schema could not be brought to the latest version.
 #[derive(Debug)]

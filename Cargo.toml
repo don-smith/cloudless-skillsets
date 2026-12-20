@@ -14,8 +14,13 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 base64 = { version = "=0.23.1", default-features = false, features = ["std"] }
+getrandom = { version = "=0.4.3", default-features = false, features = ["std"] }
 jsonschema = { version = "=0.56.0", default-features = false }
 mime = "=0.3.17"
+notify = { version = "=8.2.1", default-features = false, features = ["macos_fsevent"] }
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication"] }
+rfd = { version = "=0.16.1", default-features = false }
 rusqlite = { version = "=0.32.1", features = ["bundled"] }
 semver = "=1.0.28"
 serde = { version = "=1.0.229", features = ["derive"] }

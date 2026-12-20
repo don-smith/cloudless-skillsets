@@ -1,6 +1,10 @@
 use rusqlite::{Connection, params};
 
-use super::{DATABASE_NAME, LATEST_SCHEMA_VERSION, SkillSetSummary, Store, StoreError};
+use super::{
+    DATABASE_NAME, IndexedFile, LATEST_SCHEMA_VERSION, MappingError, ScanRecord, SkillSetSummary,
+    Store, StoreError,
+};
+use crate::secrets::Finding;
 
 const ID_A: &str = "0123456789abcdef0123456789abcdef";
 const ID_B: &str = "fedcba9876543210fedcba9876543210";
@@ -56,11 +60,15 @@ fn lists_skill_sets_by_name_with_their_folder_when_mapped() {
                 id: ID_B.to_owned(),
                 name: "Alpha".to_owned(),
                 folder: None,
+                agent_enabled: true,
+                problem: None,
             },
             SkillSetSummary {
                 id: ID_A.to_owned(),
                 name: "zeta".to_owned(),
                 folder: Some("/home/someone/zeta".to_owned()),
+                agent_enabled: true,
+                problem: None,
             },
         ]
     );
@@ -101,4 +109,191 @@ fn refuses_a_database_from_a_newer_version_and_leaves_it_unchanged() {
     let refused = Store::open(directory.path());
     assert!(matches!(refused, Err(StoreError::UnsupportedSchema(version)) if version == newer));
     assert_eq!(user_version(directory.path()), newer);
+}
+
+#[test]
+fn a_version_1_database_upgrades_and_keeps_its_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let mut raw = Connection::open(directory.path().join(DATABASE_NAME)).unwrap();
+        let transaction = raw.transaction().unwrap();
+        transaction
+            .execute_batch(include_str!("../../migrations/0001_init.sql"))
+            .unwrap();
+        transaction.pragma_update(None, "user_version", 1).unwrap();
+        transaction
+            .execute(
+                "INSERT INTO skill_sets (id, name, created_at) VALUES (?1, 'Old', 1)",
+                params![ID_A],
+            )
+            .unwrap();
+        transaction
+            .execute(
+                "INSERT INTO mappings (skill_set_id, folder, mapped_at) VALUES (?1, '/old', 1)",
+                params![ID_A],
+            )
+            .unwrap();
+        transaction.commit().unwrap();
+    }
+    let store = Store::open(directory.path()).unwrap();
+    assert_eq!(user_version(directory.path()), 2);
+    let row = store.skill_set(ID_A).unwrap().unwrap();
+    assert_eq!(row.name, "Old");
+    assert!(row.agent_enabled, "the switch defaults to on");
+    assert_eq!(row.mapping.unwrap().folder, "/old");
+    assert!(store.files(ID_A).unwrap().is_empty());
+}
+
+fn file(path: &str, byte: u8) -> IndexedFile {
+    IndexedFile {
+        path: path.to_owned(),
+        sha256: [byte; 32],
+        size: u64::from(byte),
+        executable: byte % 2 == 1,
+        secrets: if byte == 3 {
+            vec![Finding {
+                line: 2,
+                label: "Private key".to_owned(),
+            }]
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+#[test]
+fn create_map_unmap_and_the_agent_switch() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(directory.path()).unwrap();
+    store
+        .create(ID_A, "/folders/a", "Kit", Some("Design"))
+        .unwrap();
+    let row = store.skill_set(ID_A).unwrap().unwrap();
+    assert_eq!(
+        (row.name.as_str(), row.description.as_deref()),
+        ("Kit", Some("Design"))
+    );
+    assert!(row.agent_enabled);
+    assert_eq!(row.mapping.as_ref().unwrap().folder, "/folders/a");
+    assert_eq!(
+        store.mapped_folders().unwrap(),
+        [(ID_A.to_owned(), "/folders/a".to_owned())]
+    );
+
+    // The same folder cannot be mapped twice.
+    assert!(matches!(
+        store.create(ID_B, "/folders/a", "Other", None),
+        Err(MappingError::FolderTaken)
+    ));
+    assert!(
+        store.skill_set(ID_B).unwrap().is_none(),
+        "nothing half-created"
+    );
+
+    assert!(store.set_agent_enabled(ID_A, false).unwrap());
+    assert!(!store.skill_set(ID_A).unwrap().unwrap().agent_enabled);
+    assert!(!store.set_agent_enabled(ID_B, false).unwrap());
+
+    store
+        .record_scan(
+            ID_A,
+            &ScanRecord {
+                files: Some(vec![file("a", 1)]),
+                ..ScanRecord::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(store.unmap(ID_A).unwrap(), "/folders/a");
+    let unmapped = store.skill_set(ID_A).unwrap().unwrap();
+    assert_eq!(unmapped.mapping, None);
+    assert_eq!(unmapped.last_folder.as_deref(), Some("/folders/a"));
+    assert!(
+        store.files(ID_A).unwrap().is_empty(),
+        "the index goes with the mapping"
+    );
+    assert!(matches!(store.unmap(ID_A), Err(MappingError::NotMapped)));
+    assert!(matches!(store.unmap(ID_B), Err(MappingError::NotFound)));
+
+    store.map(ID_A, "/folders/a2").unwrap();
+    assert_eq!(
+        store
+            .skill_set(ID_A)
+            .unwrap()
+            .unwrap()
+            .last_folder
+            .as_deref(),
+        Some("/folders/a2")
+    );
+    assert!(matches!(
+        store.map(ID_A, "/folders/a3"),
+        Err(MappingError::AlreadyMapped)
+    ));
+    assert!(matches!(
+        store.map(ID_B, "/folders/b"),
+        Err(MappingError::NotFound)
+    ));
+}
+
+#[test]
+fn record_scan_reports_only_real_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(directory.path()).unwrap();
+    store.create(ID_A, "/folders/a", "Kit", None).unwrap();
+
+    let scan = ScanRecord {
+        identity: Some(("Kit".to_owned(), None)),
+        files: Some(vec![file("a.md", 2), file("run.sh", 3)]),
+        symlinks: vec!["link".to_owned()],
+        ignored: 2,
+        ..ScanRecord::default()
+    };
+    assert!(store.record_scan(ID_A, &scan).unwrap());
+    assert!(
+        !store.record_scan(ID_A, &scan).unwrap(),
+        "the same scan changes nothing"
+    );
+    assert_eq!(
+        store.files(ID_A).unwrap(),
+        [file("a.md", 2), file("run.sh", 3)]
+    );
+    assert_eq!(
+        store
+            .skill_set(ID_A)
+            .unwrap()
+            .unwrap()
+            .mapping
+            .unwrap()
+            .symlinks,
+        ["link"]
+    );
+
+    let renamed = ScanRecord {
+        identity: Some(("Kit 2".to_owned(), Some("New".to_owned()))),
+        ..scan.clone()
+    };
+    assert!(store.record_scan(ID_A, &renamed).unwrap());
+    assert_eq!(store.skill_set(ID_A).unwrap().unwrap().name, "Kit 2");
+
+    // A broken manifest keeps the name and the index, and records the problem.
+    let broken = ScanRecord {
+        problem: Some("manifest_invalid"),
+        identity: None,
+        manifest_problems: vec!["name_missing".to_owned()],
+        files: None,
+        ..ScanRecord::default()
+    };
+    assert!(store.record_scan(ID_A, &broken).unwrap());
+    let row = store.skill_set(ID_A).unwrap().unwrap();
+    assert_eq!(row.name, "Kit 2");
+    let mapping = row.mapping.unwrap();
+    assert_eq!(mapping.problem.as_deref(), Some("manifest_invalid"));
+    assert_eq!(mapping.manifest_problems, ["name_missing"]);
+    assert_eq!(store.files(ID_A).unwrap().len(), 2);
+    assert_eq!(
+        store.list().unwrap()[0].problem.as_deref(),
+        Some("manifest_invalid")
+    );
+
+    // An unknown or unmapped skill set is left alone.
+    assert!(!store.record_scan(ID_B, &scan).unwrap());
 }

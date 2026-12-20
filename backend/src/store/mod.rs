@@ -1,10 +1,12 @@
 //! This Installation's local state, in one SQLite database in the Package Data Directory.
 //!
 //! The database holds what only this Installation knows: which skill sets it has, which folder
-//! each one is mapped to, and its own settings. The files of a skill set stay in its folder; they
-//! are never copied here.
+//! each one is mapped to, the index of each mapped folder's files (path, hash, size, executable
+//! flag, possible secrets), and its own settings. The files of a skill set stay in its folder;
+//! their contents are never copied here.
 
 pub mod migration;
+mod skill_sets;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +17,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 pub use migration::{LATEST_SCHEMA_VERSION, MigrationError};
+pub use skill_sets::{IndexedFile, MappingError, MappingRow, ScanRecord, SkillSetRow};
 
 /// The database's file name inside the Package Data Directory.
 pub const DATABASE_NAME: &str = "skillsets.sqlite3";
@@ -62,6 +65,10 @@ pub struct SkillSetSummary {
     pub name: String,
     /// The folder it is mapped to on this Installation, or `None` when it is not mapped here.
     pub folder: Option<String>,
+    /// In-app Agent can use this skill set.
+    pub agent_enabled: bool,
+    /// What the latest scan found wrong with the folder, if anything.
+    pub problem: Option<String>,
 }
 
 /// The open database.
@@ -93,7 +100,7 @@ impl Store {
     /// Returns `Storage` when SQLite fails.
     pub fn list(&self) -> Result<Vec<SkillSetSummary>, StoreError> {
         let mut statement = self.connection.prepare(
-            "SELECT s.id, s.name, m.folder
+            "SELECT s.id, s.name, m.folder, s.agent_enabled, m.problem
                FROM skill_sets s LEFT JOIN mappings m ON m.skill_set_id = s.id
               ORDER BY s.name COLLATE NOCASE, s.id",
         )?;
@@ -102,6 +109,8 @@ impl Store {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 folder: row.get(2)?,
+                agent_enabled: row.get(3)?,
+                problem: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

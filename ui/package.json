@@ -12,7 +12,8 @@
     "contract-types": "cloudless-contract-types --contract ../ui-contract.json --out src/contract.generated.ts --type-name PackageContract"
   },
   "dependencies": {
-    "@cloudless/package-ui-sdk": "file:../../vendor/cloudless/package-ui-sdk"
+    "@cloudless/package-ui-sdk": "file:../../vendor/cloudless/package-ui-sdk",
+    "markdown-it": "15.0.3"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

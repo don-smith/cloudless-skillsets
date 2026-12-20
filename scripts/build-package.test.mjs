@@ -13,7 +13,7 @@ const script = join(dirname(fileURLToPath(import.meta.url)), "build-package.mjs"
  * `host`; the stub `cargo` and `npm` record that they were called. A refusal must happen before
  * either runs.
  */
-async function build(host, argv) {
+async function build(host, argv, extraEnv = {}) {
   const stubs = await mkdtemp(join(tmpdir(), "cloudless-build-test-"));
   const calls = join(stubs, "calls.log");
   try {
@@ -24,7 +24,7 @@ async function build(host, argv) {
     for (const tool of ["rustc", "cargo", "npm"]) await chmod(join(stubs, tool), 0o755);
     const { RUSTC: _rustc, ...env } = process.env;
     const result = spawnSync(process.execPath, [script, ...argv], {
-      env: { ...env, PATH: `${stubs}${delimiter}${process.env.PATH}` },
+      env: { ...env, CLOUDLESS_HEADLESS_BUILD: "", ...extraEnv, PATH: `${stubs}${delimiter}${process.env.PATH}` },
       encoding: "utf8",
     });
     const called = await readFile(calls, "utf8").catch(() => "");
@@ -51,5 +51,17 @@ for (const { name, host, argv, code } of [
 test("runs Cargo for exactly the selected native target", async () => {
   const { status, called } = await build("x86_64-unknown-linux-gnu", ["--target", "x86_64-unknown-linux-gnu"]);
   assert.equal(status, 1, "the stub cargo fails, which ends the build");
+  assert.equal(called, "cargo build --release --locked --target x86_64-unknown-linux-gnu --features linux-desktop-picker\n");
+});
+
+test("a headless Linux build leaves out the GTK folder chooser", async () => {
+  const { status, called } = await build("x86_64-unknown-linux-gnu", [], { CLOUDLESS_HEADLESS_BUILD: "1" });
+  assert.equal(status, 1);
   assert.equal(called, "cargo build --release --locked --target x86_64-unknown-linux-gnu\n");
+});
+
+test("the macOS build needs no feature for its chooser", async () => {
+  const { status, called } = await build("aarch64-apple-darwin", []);
+  assert.equal(status, 1);
+  assert.equal(called, "cargo build --release --locked --target aarch64-apple-darwin\n");
 });

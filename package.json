@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "build": "node scripts/build-package.mjs",
+    "build:headless": "CLOUDLESS_HEADLESS_BUILD=1 node scripts/build-package.mjs",
     "typecheck": "cargo check --workspace --locked && npm --workspace generated-package-ui run typecheck",
     "lint": "cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && npm --workspace generated-package-ui run lint && npm run check:identity",
     "validate": "cargo run --quiet --locked -p cloudless-package-contract --bin cloudless-package-validate -- source .",

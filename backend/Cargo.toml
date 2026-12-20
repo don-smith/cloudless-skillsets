@@ -6,11 +6,26 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+getrandom.workspace = true
+notify.workspace = true
 rusqlite.workspace = true
+sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 cloudless-package-sdk = { path = "../vendor/cloudless/package-sdk" }
 tokio.workspace = true
+
+# The Linux desktop build enables the GTK folder chooser; a headless build does not need GTK.
+[features]
+linux-desktop-picker = ["dep:rfd"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { workspace = true, features = ["gtk3"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rfd.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
 
 [dev-dependencies]
 cloudless-package-sdk = { path = "../vendor/cloudless/package-sdk", features = ["testing"] }
