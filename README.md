@@ -6,13 +6,23 @@ The Package identity is `team.cloudless.skillsets`. Before you ask an AI agent t
 
 ## Status
 
-This version has private skill sets. You add a skill set from a folder on your computer, and the page shows its README, its files and its settings. The skill set stays private to you. Sharing, publishing and joining skill sets come in later versions.
+This version has private skill sets, and sharing, publishing and joining. You add a skill set from a folder on your computer, and the page shows its README, its files and its settings. A skill set is private to you until you share it.
+
+- **Share** sends revision 1 of a skill set to everyone in the Workspace, signed with your key. Sharing can't be undone: Members keep every revision they receive.
+- **Publish** sends a new revision with a one-line summary of at most 280 characters. You can publish only when your copy is based on the latest revision.
+- **Join** takes a skill set another Member shared into an empty or new folder. You review the files first, with the scripts and possible secrets marked. Cloudless downloads every file, checks its SHA-256 hash, and writes it with its executable flag.
+- **Revisions** lists every revision: its number, who published it, when it was sent, its summary, whether it changes scripts, and that it is signed.
+
+Sharing needs the Workspace's key for skill set content. The person who created the Workspace makes that key when they install this Package once. Until then, the page says so, and the skill set stays private and keeps working for your agents. Taking a newer revision into a copy you already have comes in a later version.
+
+The revision record format is in [`backend/REVISION_FORMAT.md`](backend/REVISION_FORMAT.md).
 
 The page lists skill sets on the left. The selected skill set is on the right, with a status line, messages, and the README, Files, Revisions and Settings tabs:
 
 - **README** renders `README.md` and lists the skills under `skills/<name>/SKILL.md`.
 - **Files** lists every file that is not ignored. It marks scripts and possible secrets, and lists symbolic links (never followed) and paths that cannot be read.
-- **Settings** has the **In-app Agent can use this skill set** switch and **Unmap folder**. Unmapping never deletes a file.
+- **Revisions** lists the revisions of a shared skill set, newest first.
+- **Settings** has the **In-app Agent can use this skill set** switch, **Unmap folder** and the sharing state. Unmapping never deletes a file.
 
 ## Make a folder a skill set
 

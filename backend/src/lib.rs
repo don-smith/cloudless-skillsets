@@ -12,10 +12,12 @@ pub mod folder;
 pub mod manifest;
 pub mod picker;
 pub mod picker_helper;
+pub mod revision;
 pub mod runtime;
 pub mod scripts;
 pub mod secrets;
 pub mod service;
+pub mod sharing;
 pub mod store;
 pub mod worker;
 
@@ -59,6 +61,22 @@ pub const AGENT_SET: &str = "skillset.agent.set";
 pub const UNMAP: &str = "skillset.unmap";
 /// Opens the native folder chooser; one event follows.
 pub const PICKER_CHOOSE: &str = "picker.choose";
+/// Shares a private skill set: appends its first revision. Final.
+pub const SHARE: &str = "skillset.share";
+/// Publishes a revision of a shared skill set on its latest revision.
+pub const PUBLISH: &str = "skillset.publish";
+/// Cancels a share or publish that has not reached the record log.
+pub const PUBLICATION_CANCEL: &str = "skillset.publication.cancel";
+/// A skill set's revisions, newest first.
+pub const REVISIONS: &str = "skillset.revisions";
+/// Checks a folder and lists what joining a shared skill set would download into it.
+pub const JOIN_PREVIEW: &str = "skillset.join.preview";
+/// Joins a shared skill set into an empty or new folder, after its review.
+pub const JOIN: &str = "skillset.join";
+/// Gives up a join in progress. Files it wrote stay.
+pub const JOIN_CANCEL: &str = "skillset.join.cancel";
+/// A shared skill set is mapped by joining it into an empty folder, not by mapping a folder.
+pub const JOIN_REQUIRED: &str = "skillsets.join_required";
 
 /// Remembered UI state beyond its bounds. Not retryable.
 pub const UI_STATE_TOO_LARGE: &str = "skillsets.ui_state_too_large";
@@ -93,6 +111,7 @@ pub struct State {
     data_directory: PathBuf,
     shared: Arc<Shared>,
     worker: Worker,
+    sharing: Option<sharing::Sharing>,
     picker: picker::Picker,
     ui_state: Mutex<Option<UiState>>,
 }
@@ -164,6 +183,47 @@ struct IdRequest {
 #[serde(rename_all = "camelCase")]
 struct GetResponse {
     skill_set: service::SkillSetView,
+    sharing: sharing::view::SharingView,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublishRequest {
+    skill_set_id: String,
+    summary: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OperationResponse {
+    operation_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct JoinPreviewRequest {
+    skill_set_id: String,
+    path: String,
+}
+
+#[derive(Debug, Serialize)]
+struct JoinPreviewResponse {
+    review: sharing::join::Review,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct JoinRequest {
+    skill_set_id: String,
+    path: String,
+    revision_id: String,
+    #[serde(default)]
+    confirm_git: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct JoinResponse {
+    folder: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,6 +257,36 @@ fn changes(state: &State) -> EventSubscription {
     subscription
 }
 
+/// The sharing of this activation, or `skillsets.sharing_unavailable`.
+fn sharing_of(state: &State) -> Result<Arc<sharing::Inner>, BackendError> {
+    state
+        .sharing
+        .as_ref()
+        .map(|sharing| sharing.inner.clone())
+        .ok_or_else(|| {
+            BackendError::new(sharing::SHARING_UNAVAILABLE, false, serde_json::json!({}))
+        })
+}
+
+/// Captures a share or publish, then wakes the work loop to carry it out.
+async fn publish(
+    context: &Context<State>,
+    skill_set_id: String,
+    kind: sharing::publish::Kind,
+    summary: String,
+) -> Result<OperationResponse, BackendError> {
+    let inner = sharing_of(context.state())?;
+    let worker = inner.clone();
+    let operation_id = context
+        .blocking(move |cancel| {
+            sharing::publish::capture(&worker, &skill_set_id, kind, &summary, cancel)
+        })
+        .await?;
+    inner.wake.notify_one();
+    context.state().notify_changed();
+    Ok(OperationResponse { operation_id })
+}
+
 /// Watches the mapped folders again and notifies, after a mapping changed.
 async fn mappings_changed(context: &Context<State>) {
     let shared = context.state().shared.clone();
@@ -217,6 +307,8 @@ pub fn router() -> Router<State> {
         let identity = RuntimeIdentity::from_package(activation.initialization().package());
         let directory = activation.data_directory().to_path_buf();
         let cancellation = activation.cancellation().clone();
+        let initialization = activation.initialization().clone();
+        let client = activation.capabilities().clone();
         async move {
             // Opening and migrating the database blocks, so it runs off the async runtime.
             let opened = directory.clone();
@@ -227,11 +319,19 @@ pub fn router() -> Router<State> {
             let shared = Arc::new(Shared::new(store, broadcast::channel(CHANGE_BACKLOG).0));
             let worker = Worker::default();
             worker.start(shared.clone());
+            let sharing = sharing::Sharing::start(
+                shared.clone(),
+                &initialization,
+                &client,
+                directory.clone(),
+                service::new_id()?,
+            );
             Ok(State {
                 identity,
                 data_directory: directory,
                 shared,
                 worker,
+                sharing,
                 picker: picker::Picker::default(),
                 ui_state: Mutex::new(None),
             })
@@ -239,27 +339,47 @@ pub fn router() -> Router<State> {
     })
     .on_suspend(|state: Arc<State>| async move {
         state.worker.stop().await;
+        if let Some(sharing) = &state.sharing {
+            sharing.stop();
+        }
         Ok(())
     })
     .on_resume(|state: Arc<State>| async move {
         state.worker.start(state.shared.clone());
+        if let Some(sharing) = &state.sharing {
+            sharing.resume();
+        }
         Ok(())
     })
     .on_dispose(|state: Arc<State>| async move {
         state.worker.stop().await;
+        if let Some(sharing) = &state.sharing {
+            sharing.stop();
+        }
         Ok(())
     })
     .request(LIST, |context: Context<State>, _: Empty| async move {
         let shared = context.state().shared.clone();
-        context
+        let (local, joins) = context
             .blocking(move |_| {
                 let store = shared.store.lock().unwrap_or_else(PoisonError::into_inner);
-                let skill_sets = store
+                let local = store
                     .list()
                     .map_err(|error| service::storage_error(&error))?;
-                Ok(ListResponse { skill_sets })
+                let joins = store
+                    .joins()
+                    .map_err(|error| service::storage_error(&error))?;
+                Ok((local, joins))
             })
-            .await
+            .await?;
+        let inner = context
+            .state()
+            .sharing
+            .as_ref()
+            .map(|sharing| &*sharing.inner);
+        Ok(ListResponse {
+            skill_sets: sharing::view::list(inner, local, &joins),
+        })
     })
     .subscription(CHANGED, |context: Context<State>, _: Empty| async move {
         Ok(changes(context.state()))
@@ -280,6 +400,15 @@ pub fn router() -> Router<State> {
     .request(
         CREATE,
         |context: Context<State>, request: CreateRequest| async move {
+            if let (Some(id), Some(sharing)) = (&request.skill_set_id, &context.state().sharing)
+                && sharing.inner.latest(id).is_some()
+            {
+                return Err(BackendError::new(
+                    JOIN_REQUIRED,
+                    false,
+                    serde_json::json!({}),
+                ));
+            }
             let shared = context.state().shared.clone();
             let data = context.state().data_directory.clone();
             let skill_set_id = context
@@ -302,20 +431,40 @@ pub fn router() -> Router<State> {
         GET,
         |context: Context<State>, request: IdRequest| async move {
             let shared = context.state().shared.clone();
-            let (changed, skill_set) = context
+            let id = request.skill_set_id.clone();
+            let found = context
                 .blocking(move |cancel| {
                     // Opening or focusing the page rescans (D4).
-                    let changed = service::rescan(&shared.store, &request.skill_set_id, cancel)?;
-                    Ok((
-                        changed,
-                        service::describe(&shared.store, &request.skill_set_id)?,
-                    ))
+                    let changed = service::rescan(&shared.store, &id, cancel)?;
+                    match service::describe(&shared.store, &id) {
+                        Ok(view) => Ok(Some((changed, view))),
+                        Err(error) if error.code() == NOT_FOUND => Ok(None),
+                        Err(error) => Err(error),
+                    }
                 })
                 .await?;
-            if changed {
-                context.state().notify_changed();
-            }
-            Ok(GetResponse { skill_set })
+            let inner = context
+                .state()
+                .sharing
+                .as_ref()
+                .map(|sharing| sharing.inner.clone());
+            let skill_set = match found {
+                Some((changed, view)) => {
+                    if changed {
+                        context.state().notify_changed();
+                    }
+                    view
+                }
+                None => inner
+                    .as_ref()
+                    .and_then(|inner| sharing::view::available_detail(inner, &request.skill_set_id))
+                    .ok_or_else(service::not_found)?,
+            };
+            let sharing = match &inner {
+                Some(inner) => sharing::view::sharing(inner, &request.skill_set_id).await?,
+                None => sharing::view::SharingView::disabled(),
+            };
+            Ok(GetResponse { skill_set, sharing })
         },
     )
     .request(
@@ -358,6 +507,99 @@ pub fn router() -> Router<State> {
                 BackendError::new(picker::PICKER_FAILED, true, serde_json::json!({}))
             })?;
             context.state().picker.choose(executable)
+        },
+    )
+    .request(
+        SHARE,
+        |context: Context<State>, request: IdRequest| async move {
+            publish(
+                &context,
+                request.skill_set_id,
+                sharing::publish::Kind::Share,
+                String::new(),
+            )
+            .await
+        },
+    )
+    .request(
+        PUBLISH,
+        |context: Context<State>, request: PublishRequest| async move {
+            publish(
+                &context,
+                request.skill_set_id,
+                sharing::publish::Kind::Publish,
+                request.summary,
+            )
+            .await
+        },
+    )
+    .request(
+        PUBLICATION_CANCEL,
+        |context: Context<State>, request: IdRequest| async move {
+            let inner = sharing_of(context.state())?;
+            let worker = inner.clone();
+            context
+                .blocking(move |_| sharing::publish::cancel(&worker, &request.skill_set_id))
+                .await?;
+            inner.wake.notify_one();
+            context.state().notify_changed();
+            Ok(Empty {})
+        },
+    )
+    .request(
+        REVISIONS,
+        |context: Context<State>, request: IdRequest| async move {
+            match context.state().sharing.as_ref() {
+                Some(sharing) => {
+                    sharing::view::revisions(&sharing.inner, &request.skill_set_id).await
+                }
+                None => Ok(sharing::view::RevisionsView {
+                    revisions: Vec::new(),
+                    truncated: false,
+                }),
+            }
+        },
+    )
+    .request(
+        JOIN_PREVIEW,
+        |context: Context<State>, request: JoinPreviewRequest| async move {
+            let inner = sharing_of(context.state())?;
+            let review =
+                sharing::join::preview(&inner, &request.skill_set_id, &request.path).await?;
+            Ok(JoinPreviewResponse { review })
+        },
+    )
+    .request(
+        JOIN,
+        |context: Context<State>, request: JoinRequest| async move {
+            let inner = sharing_of(context.state())?;
+            let worker = inner.clone();
+            let folder = context
+                .blocking(move |_| {
+                    sharing::join::start(
+                        &worker,
+                        &request.skill_set_id,
+                        &request.path,
+                        &request.revision_id,
+                        request.confirm_git,
+                    )
+                })
+                .await?;
+            inner.wake.notify_one();
+            context.state().notify_changed();
+            Ok(JoinResponse { folder })
+        },
+    )
+    .request(
+        JOIN_CANCEL,
+        |context: Context<State>, request: IdRequest| async move {
+            let inner = sharing_of(context.state())?;
+            let worker = inner.clone();
+            context
+                .blocking(move |_| sharing::join::cancel(&worker, &request.skill_set_id))
+                .await?;
+            context.state().notify_changed();
+            Ok(Empty {})
         },
     )
     .request(

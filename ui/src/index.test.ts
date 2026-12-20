@@ -8,7 +8,7 @@ import uiContract from "../../ui-contract.json";
 import type { PackageValue } from "@cloudless/package-ui-sdk";
 import { describe, expect, it } from "vitest";
 
-import type { PackageContract, Preview, SkillSetDetail, SkillSetSummary, UiState } from "./contract.generated";
+import type { PackageContract, Preview, Review, Revision, Sharing, SkillSetDetail, SkillSetSummary, UiState } from "./contract.generated";
 import { mount } from "./index";
 import { renderMarkdown, safeLink } from "./markdown";
 
@@ -27,6 +27,9 @@ const MYFLOW: SkillSetSummary = {
   folder: "/home/someone/myflow",
   agentEnabled: true,
   problem: null,
+  sharing: "private",
+  revision: null,
+  joining: false,
 };
 const DESIGN: SkillSetSummary = {
   id: "fedcba9876543210fedcba9876543210",
@@ -34,7 +37,25 @@ const DESIGN: SkillSetSummary = {
   folder: null,
   agentEnabled: false,
   problem: null,
+  sharing: "private",
+  revision: null,
+  joining: false,
 };
+
+const PRIVATE: Sharing = {
+  state: "private",
+  enabled: true,
+  latest: null,
+  baseRevisionId: null,
+  baseNumber: null,
+  onLatest: false,
+  publication: null,
+  join: null,
+};
+const R1 = "1".repeat(64);
+const R2 = "2".repeat(64);
+const LATEST = { revisionId: R2, number: 2, sentAt: Date.UTC(2026, 11, 20, 9, 30), publisher: "Ana" };
+const SHARED: Sharing = { ...PRIVATE, state: "shared", latest: LATEST, baseRevisionId: R2, baseNumber: 2, onLatest: true };
 
 function detailOf(summary: SkillSetSummary, overrides: Partial<SkillSetDetail> = {}): SkillSetDetail {
   return {
@@ -93,7 +114,7 @@ function fakeClient(overrides: {
     "skillset.get": (payload) => {
       const id = (payload as { skillSetId: string }).skillSetId;
       const summary = [MYFLOW, DESIGN].find((skillSet) => skillSet.id === id) ?? MYFLOW;
-      return { skillSet: detailOf(summary) };
+      return { skillSet: detailOf(summary), sharing: PRIVATE };
     },
     "skillset.files": () => FILES,
   };
@@ -211,6 +232,7 @@ describe("Skill Sets page", () => {
             readme: { markdown, truncated: false },
             skills: [{ name: "plan", description: "Produce the plan.", path: "skills/plan", problem: null }],
           }),
+          sharing: PRIVATE,
         }),
       },
     });
@@ -284,6 +306,7 @@ describe("Skill Sets page", () => {
       requests: {
         "skillset.get": () => ({
           skillSet: detailOf(MYFLOW, mapped ? {} : { folder: null, lastFolder: MYFLOW.folder, readme: null }),
+          sharing: PRIVATE,
         }),
         "skillset.unmap": () => {
           mapped = false;
@@ -439,7 +462,7 @@ describe("Skill Sets page", () => {
     const client = fakeClient({
       list: () => ({ skillSets: [broken] }),
       requests: {
-        "skillset.get": () => ({ skillSet: detailOf(broken, { manifestProblems: ["name_missing"] }) }),
+        "skillset.get": () => ({ skillSet: detailOf(broken, { manifestProblems: ["name_missing"] }), sharing: PRIVATE }),
       },
     });
     const { root, unmount } = setup(client);
@@ -546,6 +569,229 @@ describe("Skill Sets page", () => {
     expect(observed?.aborted).toBe(true);
     expect(root.childElementCount).toBe(0);
     expect(root.adoptedStyleSheets).toHaveLength(sheetsBefore);
+  });
+});
+
+describe("Sharing", () => {
+  const shared = { ...MYFLOW, sharing: "shared" as const, revision: 2 };
+  const REVISIONS: Revision[] = [
+    {
+      revisionId: R2, number: 2, parentId: R1, publisher: "Ana", publisherKey: "a".repeat(64),
+      sentAt: LATEST.sentAt, summary: "Clearer README", changesScripts: false, signed: true, fileCount: 4,
+      latest: true, base: true,
+    },
+    {
+      revisionId: R1, number: 1, parentId: null, publisher: "Ben", publisherKey: "b".repeat(64),
+      sentAt: LATEST.sentAt - 60_000, summary: "", changesScripts: true, signed: true, fileCount: 3,
+      latest: false, base: false,
+    },
+  ];
+
+  it("shares a private skill set after a confirmation that says it can't be undone", async () => {
+    const client = fakeClient({
+      list: () => ({ skillSets: [MYFLOW] }),
+      requests: { "skillset.share": () => ({ operationId: "c".repeat(32) }) },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+
+    buttonNamed("Share…")!.click();
+    const dialog = root.querySelector<HTMLElement>('[aria-label="Share"]')!;
+    expect(dialog.textContent).toContain("Share MyFlow with the Workspace?");
+    expect(dialog.textContent).toContain("Sharing can't be undone. Members keep every revision they receive. You can stop publishing later.");
+    buttonNamed("Share")!.click();
+    await settle();
+    expect(client.calls.filter(({ operation }) => operation === "skillset.share")).toEqual([
+      { operation: "skillset.share", payload: { skillSetId: MYFLOW.id } },
+    ]);
+    expect(root.querySelector('[aria-label="Share"]')).toBeNull();
+
+    await unmount();
+  });
+
+  it("explains that sharing waits for the Workspace creator, in a message that closes with an X", async () => {
+    const waiting: Sharing = {
+      ...PRIVATE,
+      publication: { operationId: "c".repeat(32), kind: "share", state: "ready", errorCode: "capability_unavailable", waitingForCreator: true },
+    };
+    const client = fakeClient({
+      list: () => ({ skillSets: [MYFLOW] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: waiting }),
+        "skillset.publication.cancel": () => ({}),
+      },
+    });
+    const { root, unmount, buttonNamed, main } = setup(client);
+    await settle();
+
+    const note = root.querySelector<HTMLElement>(".message")!;
+    expect(note.textContent).toContain("Sharing isn't available yet. The Workspace creator created this Workspace.");
+    expect(note.textContent).toContain("needs to install the Skill Sets Package once");
+    expect(note.textContent).toContain("MyFlow stays private and keeps working for your agents.");
+    expect(buttonNamed("Share…")).toBeUndefined();
+    expect(main().querySelector(".skill-set-status")?.textContent).toBe("Private · only you · /home/someone/myflow");
+    buttonNamed("Stop sharing")!.click();
+    await settle();
+    expect(client.calls.some(({ operation }) => operation === "skillset.publication.cancel")).toBe(true);
+    root.querySelector<HTMLButtonElement>(".message-close")!.click();
+    expect(root.querySelector(".message")).toBeNull();
+
+    await unmount();
+  });
+
+  it("publishes with a summary of at most 280 characters and explains a stale base", async () => {
+    const client = fakeClient({
+      list: () => ({ skillSets: [shared] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: SHARED }),
+        "skillset.revisions": () => ({ revisions: REVISIONS, truncated: false }),
+        "skillset.publish": () => {
+          throw createPackageRequestError({
+            packageError: { code: "skillsets.not_on_latest", details: { latestNumber: 3, baseNumber: 2 } },
+          });
+        },
+      },
+    });
+    const { root, unmount, buttonNamed, main } = setup(client);
+    await settle();
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedRevision 2");
+    expect(main().querySelector(".skill-set-status")?.textContent).toBe(
+      "Shared with the Workspace · revision 2 by Ana · /home/someone/myflow",
+    );
+
+    buttonNamed("Publish…")!.click();
+    const dialog = root.querySelector<HTMLElement>('[aria-label="Publish"]')!;
+    expect(dialog.querySelector("h2")?.textContent).toBe("Publish revision 3 of MyFlow");
+    expect(dialog.textContent).toContain("Based on revision 2 by Ana. Signed with your key and sent to everyone in the Workspace.");
+    const input = dialog.querySelector<HTMLInputElement>("input")!;
+    const publish = buttonNamed("Publish")!;
+    expect(publish.disabled).toBe(true);
+    input.value = "x".repeat(281);
+    input.dispatchEvent(new Event("input"));
+    expect(publish.disabled).toBe(true);
+    expect(dialog.querySelector(".summary-count")?.textContent).toBe("281 / 280");
+    input.value = "Clearer steps";
+    input.dispatchEvent(new Event("input"));
+    expect(publish.disabled).toBe(false);
+    publish.click();
+    await settle();
+    expect(client.calls.find(({ operation }) => operation === "skillset.publish")?.payload).toEqual({
+      skillSetId: MYFLOW.id,
+      summary: "Clearer steps",
+    });
+    expect(root.querySelector(".message--error")?.textContent).toContain(
+      "Can't publish yet: revision 3 is newer than your copy.",
+    );
+
+    await unmount();
+  });
+
+  it("lists revisions with number, time sent, publisher, summary, script changes and signature", async () => {
+    const client = fakeClient({
+      list: () => ({ skillSets: [shared] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: SHARED }),
+        "skillset.revisions": () => ({ revisions: REVISIONS, truncated: false }),
+      },
+    });
+    const { root, unmount, openTab } = setup(client);
+    await settle();
+    openTab("Revisions");
+
+    const items = [...root.querySelectorAll<HTMLElement>(".revision")];
+    expect(items.map((item) => item.dataset.revision)).toEqual(["2", "1"]);
+    expect(items[0]!.textContent).toContain("Revision 2LatestYour copy");
+    expect(items[0]!.querySelector(".revision-summary")?.textContent).toBe("Clearer README");
+    expect(items[0]!.querySelector(".revision-meta")?.textContent).toMatch(
+      /^Sent \d{4}-\d{2}-\d{2} \d{2}:\d{2} · by Ana · based on revision 1 · 4 files signed$/,
+    );
+    expect(items[0]!.querySelector(".tag--script")).toBeNull();
+    expect(items[1]!.querySelector(".tag--script")?.textContent).toBe("changes scripts");
+    expect(items[1]!.textContent).toContain("by Ben");
+
+    await unmount();
+  });
+
+  it("joins an available skill set after reviewing its files and scripts", async () => {
+    const available: SkillSetSummary = { ...DESIGN, sharing: "available", revision: 2 };
+    const review: Review = {
+      folder: "/home/someone/new-kit",
+      folderExists: false,
+      gitRoot: null,
+      revisionId: R2,
+      number: 2,
+      name: "Design kit",
+      files: [
+        { path: "README.md", size: 10, executable: false, script: false, secrets: [], checked: true },
+        { path: "install", size: 20, executable: true, script: true, secrets: [], checked: false },
+      ],
+      scripts: 1,
+      bytes: 30,
+    };
+    const client = fakeClient({
+      list: () => ({ skillSets: [available] }),
+      requests: {
+        "skillset.get": () => ({
+          skillSet: detailOf(DESIGN, { lastFolder: null, agentEnabled: false }),
+          sharing: { ...PRIVATE, state: "available", latest: LATEST },
+        }),
+        "skillset.revisions": () => ({ revisions: REVISIONS, truncated: false }),
+        "skillset.join.preview": () => ({ review }),
+        "skillset.join": () => ({ folder: review.folder }),
+      },
+    });
+    const { root, unmount, buttonNamed, main, visible } = setup(client);
+    await settle();
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("AvailableRevision 2");
+    expect(main().querySelector(".skill-set-status")?.textContent).toBe("Available · revision 2 by Ana · not on this computer");
+    expect(visible(".tabs")).toBe(false);
+
+    buttonNamed("Join…")!.click();
+    const input = root.querySelector<HTMLInputElement>(".join-panel input")!;
+    input.value = "/home/someone/new-kit";
+    input.dispatchEvent(new Event("input"));
+    expect(buttonNamed("Join and download")!.disabled).toBe(true);
+    buttonNamed("Review")!.click();
+    await settle();
+    const panel = root.querySelector<HTMLElement>(".join-panel")!;
+    expect(panel.textContent).toContain("Cloudless creates this folder.");
+    expect(panel.querySelector('tr[data-path="install"] .tag--script')).not.toBeNull();
+    expect(panel.textContent).toContain("This revision has 1 script.");
+    buttonNamed("Join and download")!.click();
+    await settle();
+    expect(client.calls.find(({ operation }) => operation === "skillset.join")?.payload).toEqual({
+      skillSetId: DESIGN.id,
+      path: "/home/someone/new-kit",
+      revisionId: R2,
+      confirmGit: false,
+    });
+
+    await unmount();
+  });
+
+  it("shows what a join waits for", async () => {
+    const joining: SkillSetSummary = { ...DESIGN, sharing: "available", revision: 2, joining: true };
+    const client = fakeClient({
+      list: () => ({ skillSets: [joining] }),
+      requests: {
+        "skillset.get": () => ({
+          skillSet: detailOf(DESIGN),
+          sharing: {
+            ...PRIVATE,
+            state: "available",
+            latest: LATEST,
+            join: { folder: "/home/someone/new-kit", revisionId: R2, progress: "waiting_for_key", present: 0, total: 2, errorCode: null },
+          },
+        }),
+        "skillset.revisions": () => ({ revisions: REVISIONS, truncated: false }),
+      },
+    });
+    const { root, unmount } = setup(client);
+    await settle();
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("JoiningRevision 2");
+    expect(root.querySelector(".message")?.textContent).toContain("Waiting for the key");
+
+    await unmount();
   });
 });
 

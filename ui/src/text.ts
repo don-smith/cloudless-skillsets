@@ -15,6 +15,7 @@ export const MAPPING_REFUSAL_TEXT: Readonly<Record<string, string>> = {
   overlapping_mapping: "This folder is mapped already, or it contains or is inside a mapped folder.",
   git_working_tree: "This folder is inside a git working tree. Confirm the warning to map it.",
   too_many_files: "This folder holds more files than a skill set may (2,000). Add ignore patterns to skillset.json, or choose a smaller folder.",
+  not_empty: "This folder is not empty. Joining needs an empty folder, or a new one that Cloudless creates.",
 };
 
 /** What is missing or wrong in a folder that should be a skill set. */
@@ -64,6 +65,54 @@ export function refusalText(error: unknown, fallback: string): string {
   }
   if (code === "skillsets.picker_busy") return "A folder chooser is open already.";
   if (code === "skillsets.already_mapped") return "This skill set is mapped to a folder already.";
+  const limit = typeof details.limit === "number" ? details.limit : null;
+  const path = typeof details.path === "string" ? details.path : "";
+  switch (code) {
+    case "skillsets.too_many_files":
+      return `A revision holds at most ${(limit ?? 1000).toLocaleString("en-US")} files. Add ignore patterns to skillset.json to leave some out.`;
+    case "skillsets.file_too_large":
+      return `${path} is larger than 16 MiB, the most one file in a revision may be. Leave it out with an ignore pattern in skillset.json.`;
+    case "skillsets.revision_too_large":
+      return "The files add up to more than 64 MiB, the most one revision may hold. Leave some out with ignore patterns in skillset.json.";
+    case "skillsets.record_too_large":
+      return "The list of files is too long for one revision (256 KiB). Use fewer files or shorter paths.";
+    case "skillsets.path_invalid":
+      return `${path} cannot be shared: a path must be at most 255 bytes, with no backslash or control character.`;
+    case "skillsets.folder_changed":
+      return "A file changed while Cloudless was copying it. Try again.";
+    case "skillsets.folder_problem":
+      return "The folder cannot be shared as it is. Fix the problem the page shows, then try again.";
+    case "skillsets.nothing_to_publish":
+      return "Nothing to publish: your copy matches the latest revision.";
+    case "skillsets.not_on_latest": {
+      const latest = typeof details.latestNumber === "number" ? details.latestNumber : null;
+      return latest === null
+        ? "Your copy is not based on the latest revision, so it cannot be published."
+        : `Can't publish yet: revision ${latest} is newer than your copy. Take revision ${latest} first, then publish.`;
+    }
+    case "skillsets.already_shared":
+      return "This skill set is shared already. Publish a revision instead.";
+    case "skillsets.not_shared":
+      return "This skill set is not shared yet. Share it first.";
+    case "skillsets.publication_pending":
+      return "This skill set is being shared or published already.";
+    case "skillsets.publication_in_progress":
+      return "The revision is being sent now and can no longer be cancelled.";
+    case "skillsets.summary_invalid":
+      return "Write a summary of at most 280 characters on one line.";
+    case "skillsets.sharing_unavailable":
+      return "Sharing is not available in this Package's current setup.";
+    case "skillsets.not_available":
+      return "This skill set cannot be joined: it is not shared, or it is on this computer already.";
+    case "skillsets.join_pending":
+      return "This skill set is being downloaded already.";
+    case "skillsets.revision_changed":
+      return "A newer revision arrived while you reviewed this one. Review again.";
+    case "skillsets.join_required":
+      return "This skill set is shared. Join it into an empty or new folder instead.";
+    default:
+      break;
+  }
   if (code === "skillsets.not_found") return "This skill set is no longer on this computer.";
   return fallback;
 }
@@ -78,4 +127,29 @@ export function formatSize(bytes: number): string {
 /** "1 file", "2 files". */
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
+}
+
+/** What a join waits for now. */
+export function joinProgressText(progress: string, present: number, total: number, folder: string): string {
+  switch (progress) {
+    case "waiting_for_key":
+      return "Waiting for the key to this Workspace's skill set content. It arrives when a Member who has it is online.";
+    case "fetching":
+      return `Downloading files: ${present} of ${total}.`;
+    case "unavailable":
+      return `No one who has these files is online right now (${present} of ${total} here). The download continues when someone is.`;
+    case "writing":
+      return `Writing the files into ${folder}…`;
+    case "failed":
+      return `The download stopped because a file in ${folder} changed or could not be written. The files written so far stay there.`;
+    default:
+      return "Getting ready to download…";
+  }
+}
+
+/** A Unix-milliseconds time for people, in this computer's time zone. */
+export function formatTime(ms: number): string {
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }

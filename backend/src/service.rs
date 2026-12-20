@@ -45,7 +45,9 @@ pub const STORAGE_UNSUPPORTED: &str = "skillsets.storage_unsupported";
 #[must_use]
 pub fn storage_error(error: &StoreError) -> BackendError {
     match error {
-        StoreError::Storage(_) => BackendError::new(STORAGE_FAILED, true, json!({})),
+        StoreError::Storage(_) | StoreError::Conflict => {
+            BackendError::new(STORAGE_FAILED, true, json!({}))
+        }
         StoreError::UnsupportedSchema(version) => BackendError::new(
             STORAGE_UNSUPPORTED,
             false,
@@ -54,7 +56,7 @@ pub fn storage_error(error: &StoreError) -> BackendError {
     }
 }
 
-fn refused(refusal: &Refusal) -> BackendError {
+pub(crate) fn refused(refusal: &Refusal) -> BackendError {
     let mut details = json!({ "reason": refusal.reason() });
     match refusal {
         Refusal::GitWorkingTree { git_root } => details["gitRoot"] = json!(git_root),
@@ -64,15 +66,15 @@ fn refused(refusal: &Refusal) -> BackendError {
     BackendError::new(MAPPING_REFUSED, false, details)
 }
 
-fn not_found() -> BackendError {
+pub(crate) fn not_found() -> BackendError {
     BackendError::new(NOT_FOUND, false, json!({}))
 }
 
-fn cancelled() -> BackendError {
+pub(crate) fn cancelled() -> BackendError {
     BackendError::new("cancelled", true, json!({}))
 }
 
-fn mapping_error(error: MappingError) -> BackendError {
+pub(crate) fn mapping_error(error: MappingError) -> BackendError {
     match error {
         MappingError::NotFound => not_found(),
         MappingError::AlreadyMapped => BackendError::new(ALREADY_MAPPED, false, json!({})),
@@ -82,7 +84,7 @@ fn mapping_error(error: MappingError) -> BackendError {
     }
 }
 
-fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
+pub(crate) fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
     store.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -156,7 +158,7 @@ fn find_secrets(path: &Path, size: u64) -> Vec<Finding> {
     }
 }
 
-fn problem_codes(problems: &[Problem]) -> Vec<String> {
+pub(crate) fn problem_codes(problems: &[Problem]) -> Vec<String> {
     problems
         .iter()
         .map(|problem| problem.code().to_owned())
@@ -272,7 +274,7 @@ pub struct Preview {
 
 fn guard(store: &Mutex<Store>, data_directory: &Path, path: &str) -> Result<PathBuf, BackendError> {
     let mapped: Vec<String> = lock(store)
-        .mapped_folders()
+        .reserved_folders()
         .map_err(|error| storage_error(&error))?
         .into_iter()
         .map(|(_, folder)| folder)
@@ -393,7 +395,7 @@ pub fn create(
     let mut store = lock(store);
     // Another mapping may have appeared while the folder was read.
     let mapped: Vec<String> = store
-        .mapped_folders()
+        .reserved_folders()
         .map_err(|error| storage_error(&error))?
         .into_iter()
         .map(|(_, folder)| folder)

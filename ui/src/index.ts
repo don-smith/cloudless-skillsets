@@ -14,16 +14,31 @@ import {
 import type {
   PackageContract,
   Preview,
+  Review,
+  RevisionRef,
+  Sharing,
   SkillSetDetail,
   SkillSetSummary,
   UiState,
 } from "./contract.generated";
 import { renderMarkdown } from "./markdown";
 import { PACKAGE_STYLES } from "./styles";
-import { MANIFEST_PROBLEM_TEXT, folderProblemText, formatSize, plural, refusalText } from "./text";
+import {
+  MANIFEST_PROBLEM_TEXT,
+  folderProblemText,
+  formatSize,
+  formatTime,
+  joinProgressText,
+  plural,
+  refusalText,
+} from "./text";
 
 type Requests = PackageContract["requests"];
 type FilesResponse = Requests["skillset.files"]["response"];
+type RevisionsResponse = Requests["skillset.revisions"]["response"];
+
+/** The longest publish summary, in characters. */
+export const SUMMARY_MAX_CHARS = 280;
 
 /** The largest remembered UI state this UI sends, in compact JSON bytes. */
 export const UI_STATE_MAX_BYTES = 16_384;
@@ -78,6 +93,23 @@ type AddState = {
   error: string;
 };
 
+/** The form that joins a shared skill set into an empty or new folder. */
+type JoinState = {
+  skillSetId: string;
+  path: string;
+  review: Review | null;
+  confirmGit: boolean;
+  busy: boolean;
+  error: string;
+};
+
+/** An open sharing dialog: the share confirmation, or the publish summary. */
+type Dialog = { kind: "share"; busy: boolean } | { kind: "publish"; summary: string; busy: boolean };
+
+const SHARING_LABEL = { private: "Private", shared: "Shared", available: "Available" } as const;
+
+const revisionByline = (revision: RevisionRef): string => `revision ${revision.number} by ${revision.publisher}`;
+
 const SKILL_PROBLEM_TEXT = {
   front_matter_missing: "SKILL.md has no front matter.",
   name_missing: "SKILL.md front matter has no name.",
@@ -107,6 +139,10 @@ export function mount(context: PackageMountContext): PackageUnmount {
   let selectedId: string | null = null;
   let detail: SkillSetDetail | null = null;
   let files: FilesResponse | null = null;
+  let sharing: Sharing | null = null;
+  let revisions: RevisionsResponse | null = null;
+  let dialog: Dialog | null = null;
+  let joining: JoinState | null = null;
   let tab: TabId = "readme";
   let adding: AddState | null = null;
   let confirmingUnmap = false;
@@ -133,7 +169,13 @@ export function mount(context: PackageMountContext): PackageUnmount {
   const header = element("header", "skill-set-header");
   const title = element("h1");
   const status = element("p", "skill-set-status");
-  header.append(title, status);
+  const headerText = element("div", "header-text");
+  headerText.append(title, status);
+  const headerActions = element("div", "header-actions");
+  header.append(headerText, headerActions);
+  const dialogPanel = element("div", "dialog-panel");
+  const joinPanel = element("section", "add-panel join-panel");
+  joinPanel.setAttribute("aria-label", "Join a shared skill set");
 
   const messages = element("div", "messages");
   messages.setAttribute("aria-live", "polite");
@@ -176,7 +218,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
     button("Add a skill set", () => openAdd(null, "")),
   );
 
-  main.append(header, messages, addPanel, tabs, tabPanel, empty);
+  main.append(header, messages, dialogPanel, addPanel, joinPanel, tabs, tabPanel, empty);
 
   /** A message above the tabs. It stays until the person closes it with its X. */
   const message = (
@@ -213,10 +255,13 @@ export function mount(context: PackageMountContext): PackageUnmount {
   const badges = (skillSet: SkillSetSummary): HTMLElement => {
     const row = element("span", "badges");
     const badge = (text: string, tone: string) => row.append(element("span", `badge ${tone}`, text));
-    if (skillSet.folder === null) badge("No folder", "badge--muted");
+    if (skillSet.joining) badge("Joining", "badge--muted");
+    else if (skillSet.sharing === "available") badge("Available", "badge--muted");
+    else if (skillSet.folder === null) badge("No folder", "badge--muted");
     else if (skillSet.problem === "folder_missing") badge("Folder missing", "badge--warn");
     else if (skillSet.problem !== null) badge("Needs attention", "badge--warn");
-    else badge("Private", "badge--muted");
+    else badge(SHARING_LABEL[skillSet.sharing], "badge--muted");
+    if (skillSet.revision !== null) badge(`Revision ${skillSet.revision}`, "badge--muted");
     return row;
   };
 
@@ -238,7 +283,11 @@ export function mount(context: PackageMountContext): PackageUnmount {
       const text = element("span", "list-main");
       text.append(
         element("span", "list-title", skillSet.name),
-        element("span", "list-meta", skillSet.agentEnabled ? "Private · Agent" : "Private"),
+        element(
+          "span",
+          "list-meta",
+          skillSet.agentEnabled ? `${SHARING_LABEL[skillSet.sharing]} · Agent` : SHARING_LABEL[skillSet.sharing],
+        ),
       );
       row.append(text, badges(skillSet));
       row.addEventListener("click", () => select(skillSet.id));
@@ -403,14 +452,22 @@ export function mount(context: PackageMountContext): PackageUnmount {
       confirm.append(actions);
       parts.push(confirm);
     }
-    const sharing = element("div", "setting-row");
+    const sharingRow = element("div", "setting-row");
     const sharingText = element("div");
     sharingText.append(
       element("strong", "", "Sharing"),
-      element("span", "cloudless-help setting-help", "Private to you. Only agents on this computer can use it."),
+      element(
+        "span",
+        "cloudless-help setting-help",
+        sharingState(selected) === "shared"
+          ? "Shared with the Workspace. Members keep every revision they receive."
+          : "Private to you. Only agents on this computer can use it.",
+      ),
     );
-    sharing.append(sharingText);
-    parts.push(sharing);
+    sharingRow.append(sharingText);
+    const action = sharingAction(selected);
+    if (action !== null) sharingRow.append(action);
+    parts.push(sharingRow);
     return parts;
   };
 
@@ -497,6 +554,298 @@ export function mount(context: PackageMountContext): PackageUnmount {
     addPanel.append(actions);
   };
 
+  // ----- sharing -----
+  const sharingState = (selected: SkillSetDetail): Sharing["state"] =>
+    sharing !== null && detail?.id === selected.id ? sharing.state : "private";
+
+  /** Share or Publish, when this skill set can do one now. */
+  const sharingAction = (selected: SkillSetDetail): HTMLButtonElement | null => {
+    if (sharing === null || !sharing.enabled || sharing.publication !== null || sharing.join !== null) return null;
+    if (selected.folder === null || selected.problem !== null || dialog !== null) return null;
+    if (sharing.state === "private") {
+      return button("Share…", () => {
+        dialog = { kind: "share", busy: false };
+        render();
+      });
+    }
+    if (sharing.state === "shared") {
+      return button("Publish…", () => {
+        dialog = { kind: "publish", summary: "", busy: false };
+        render();
+        dialogPanel.querySelector<HTMLInputElement>("input.cloudless-input")?.focus();
+      });
+    }
+    return null;
+  };
+
+  const renderDialog = (selected: SkillSetDetail | null): void => {
+    dialogPanel.replaceChildren();
+    if (dialog === null || selected === null || sharing === null) return;
+    const open = dialog;
+    const box = element("div", "confirm");
+    box.setAttribute("role", "group");
+    const actions = element("div", "confirm-actions");
+    const cancel = button("Cancel", () => {
+      dialog = null;
+      render();
+    });
+    if (open.kind === "share") {
+      box.setAttribute("aria-label", "Share");
+      box.append(
+        element("h2", "", `Share ${selected.name} with the Workspace?`),
+        element(
+          "p",
+          "",
+          "Everyone in this Workspace gets a copy of every file, signed with your key. Sharing can't be undone. Members keep every revision they receive. You can stop publishing later.",
+        ),
+      );
+      const confirm = button("Share", () => void share(selected.id), "cloudless-control");
+      confirm.disabled = open.busy;
+      actions.append(cancel, confirm);
+    } else {
+      const latest = sharing.latest;
+      const next = (latest?.number ?? 0) + 1;
+      box.setAttribute("aria-label", "Publish");
+      box.append(
+        element("h2", "", `Publish revision ${next} of ${selected.name}`),
+        element(
+          "p",
+          "cloudless-help",
+          `${latest === null ? "" : `Based on ${revisionByline(latest)}. `}Signed with your key and sent to everyone in the Workspace.`,
+        ),
+      );
+      const field = element("label", "cloudless-field", "Summary");
+      const input = element("input", "cloudless-input");
+      input.type = "text";
+      input.value = open.summary;
+      input.placeholder = "What changed, in one line";
+      input.setAttribute("aria-label", "Summary");
+      const count = element("span", "cloudless-help summary-count");
+      const publish = button("Publish", () => void publishRevision(selected.id), "cloudless-control");
+      const update = () => {
+        const length = [...open.summary.trim()].length;
+        count.textContent = `${[...open.summary].length} / ${SUMMARY_MAX_CHARS}`;
+        count.classList.toggle("is-over", [...open.summary].length > SUMMARY_MAX_CHARS);
+        publish.disabled = open.busy || length === 0 || [...open.summary].length > SUMMARY_MAX_CHARS;
+      };
+      input.addEventListener("input", () => {
+        open.summary = input.value;
+        update();
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !publish.disabled) void publishRevision(selected.id);
+      });
+      update();
+      field.append(input);
+      box.append(field, count);
+      actions.append(cancel, publish);
+    }
+    box.append(actions);
+    dialogPanel.append(box);
+  };
+
+  const renderRevisions = (selected: SkillSetDetail): HTMLElement[] => {
+    if (sharingState(selected) === "private") {
+      return [element("p", "cloudless-help", "Not shared yet, so there are no revisions. Your files are only on this computer.")];
+    }
+    if (revisions === null) return [element("p", "cloudless-help", "Loading…")];
+    if (revisions.revisions.length === 0) {
+      return [element("p", "cloudless-help", "No revisions have arrived yet.")];
+    }
+    const numbers = new Map(revisions.revisions.map((revision) => [revision.revisionId, revision.number]));
+    const listing = element("ol", "revision-list");
+    for (const revision of revisions.revisions) {
+      const item = element("li", "revision");
+      item.dataset.revision = String(revision.number);
+      const head = element("div", "revision-head");
+      head.append(element("strong", "", `Revision ${revision.number}`));
+      if (revision.latest) head.append(element("span", "badge badge--muted", "Latest"));
+      if (revision.base) head.append(element("span", "badge badge--muted", "Your copy"));
+      item.append(head);
+      if (revision.summary !== "") item.append(element("p", "revision-summary", revision.summary));
+      const parentNumber = revision.parentId === null ? undefined : numbers.get(revision.parentId);
+      const meta = [
+        `Sent ${formatTime(revision.sentAt)}`,
+        `by ${revision.publisher}`,
+        ...(parentNumber === undefined ? [] : [`based on revision ${parentNumber}`]),
+        plural(revision.fileCount, "file"),
+      ];
+      const line = element("p", "revision-meta", meta.join(" · "));
+      if (revision.changesScripts) line.append(" ", element("span", "tag tag--script", "changes scripts"));
+      if (revision.signed) {
+        const signed = element("span", "tag", "signed");
+        signed.title = `Signed by key ${revision.publisherKey}`;
+        line.append(" ", signed);
+      }
+      item.append(line);
+      listing.append(item);
+    }
+    const parts: HTMLElement[] = [listing];
+    if (revisions.truncated) parts.push(element("p", "foot", "Older revisions are not listed."));
+    return parts;
+  };
+
+  const renderJoin = (state: JoinState, name: string): void => {
+    joinPanel.replaceChildren();
+    const latest = sharing?.latest ?? null;
+    joinPanel.append(
+      element("h2", "", `Join ${name}`),
+      element(
+        "p",
+        "cloudless-help",
+        `${latest === null ? "" : `The latest is ${revisionByline(latest)}, sent ${formatTime(latest.sentAt)}. `}Choose an empty folder, or a new one that Cloudless creates. You review the files before anything is downloaded.`,
+      ),
+    );
+    const chooseRow = element("div", "add-row");
+    const chooseButton = button("Choose folder…", () => void choose());
+    chooseButton.disabled = state.busy;
+    chooseRow.append(chooseButton);
+    const field = element("label", "cloudless-field add-path", "Folder path");
+    const input = element("input", "cloudless-input");
+    input.type = "text";
+    input.placeholder = "/absolute/path/to/empty-or-new-folder";
+    input.spellcheck = false;
+    input.value = state.path;
+    input.setAttribute("aria-label", "Folder path");
+    input.addEventListener("input", () => {
+      state.path = input.value;
+      if (state.review !== null) {
+        state.review = null;
+        state.confirmGit = false;
+        render();
+        joinPanel.querySelector<HTMLInputElement>("input.cloudless-input")?.focus();
+      }
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") void reviewJoin();
+    });
+    field.append(input);
+    const reviewButton = button("Review", () => void reviewJoin());
+    reviewButton.disabled = state.busy;
+    const pathRow = element("div", "add-row");
+    pathRow.append(field, reviewButton);
+    joinPanel.append(chooseRow, pathRow);
+    if (state.error !== "") {
+      const error = element("p", "add-error", state.error);
+      error.setAttribute("role", "alert");
+      joinPanel.append(error);
+    }
+    const review = state.review;
+    if (review !== null) {
+      const box = element("div", "preview");
+      box.setAttribute("aria-label", "Review");
+      box.append(
+        element("code", "preview-folder", review.folder),
+        element("p", "preview-name", `Revision ${review.number} of ${review.name}`),
+        element(
+          "p",
+          "cloudless-help",
+          `${review.folderExists ? "Written into this empty folder." : "Cloudless creates this folder."} ${plural(review.files.length, "file")} · ${plural(review.scripts, "script")} · ${formatSize(review.bytes)}`,
+        ),
+      );
+      const table = element("table", "file-table");
+      const body = element("tbody");
+      for (const file of review.files) {
+        const row = element("tr");
+        row.dataset.path = file.path;
+        const tags = element("td", "tags");
+        if (file.script) tags.append(element("span", "tag tag--script", "script"));
+        if (file.secrets.length > 0) {
+          const secret = element("span", "tag tag--secret", "possible secret");
+          secret.title = file.secrets.map((finding) => `Line ${finding.line}: ${finding.label}`).join("\n");
+          tags.append(secret);
+        }
+        row.append(element("td", "path", file.path), element("td", "size", formatSize(file.size)), tags);
+        body.append(row);
+      }
+      table.append(body);
+      box.append(table);
+      if (review.files.some((file) => !file.checked)) {
+        box.append(element(
+          "p",
+          "foot",
+          "Files not downloaded yet were not checked for possible secrets. Scripts are marked by name and by the executable flag.",
+        ));
+      }
+      if (review.scripts > 0) {
+        box.append(element(
+          "p",
+          "foot foot--warn",
+          `This revision has ${plural(review.scripts, "script")}. Agents that use the skill set may run them. Join only if you trust the publisher.`,
+        ));
+      }
+      if (review.gitRoot !== null) {
+        const warning = element("label", "git-warning");
+        const confirm = element("input");
+        confirm.type = "checkbox";
+        confirm.checked = state.confirmGit;
+        confirm.addEventListener("change", () => {
+          state.confirmGit = confirm.checked;
+          render();
+        });
+        warning.append(confirm, ` This folder is inside the git working tree ${review.gitRoot}. Join into it anyway.`);
+        box.append(warning);
+      }
+      joinPanel.append(box);
+    }
+    const actions = element("div", "add-row");
+    const join = button("Join and download", () => void startJoin(), "cloudless-control");
+    join.disabled = state.busy || review === null || (review.gitRoot !== null && !state.confirmGit);
+    actions.append(button("Cancel", () => closeJoin()), join);
+    joinPanel.append(actions);
+  };
+
+  const renderSharingMessages = (
+    selected: SkillSetDetail,
+    stateMessage: (key: string, text: string, tone: "info" | "warning", actions?: readonly HTMLElement[]) => void,
+  ): void => {
+    if (sharing === null || detail?.id !== selected.id) return;
+    const publication = sharing.publication;
+    if (publication !== null) {
+      const cancellable = publication.state === "captured" || publication.state === "ready";
+      const actions = cancellable
+        ? [button(publication.kind === "share" ? "Stop sharing" : "Cancel publishing", () => void cancelPublication(selected.id))]
+        : [];
+      if (publication.waitingForCreator) {
+        stateMessage(
+          `creator:${publication.operationId}`,
+          `Sharing isn't available yet. The Workspace creator created this Workspace. Before anyone can share skill sets, the Workspace creator needs to install the ${context.package.displayName} Package once, so it can create the Workspace's key for skill set content. They don't need to be online afterwards. ${selected.name} stays private and keeps working for your agents. Cloudless shares it as soon as the key exists.`,
+          "warning",
+          actions,
+        );
+        return;
+      }
+      const doing = publication.kind === "share"
+        ? `Sharing ${selected.name} with the Workspace…`
+        : `Publishing revision ${(sharing.latest?.number ?? 0) + 1} of ${selected.name}…`;
+      const why = publication.errorCode === null
+        ? ""
+        : publication.errorCode === "outcome_unknown"
+          ? " Cloudless can't tell yet whether it was sent. It checks again when the Workspace history arrives, and never sends it twice."
+          : ` It hasn't been sent yet (${publication.errorCode}); Cloudless keeps trying.`;
+      stateMessage(`publication:${publication.operationId}:${publication.errorCode ?? ""}`, `${doing}${why}`, "info", actions);
+      return;
+    }
+    const join = sharing.join;
+    if (join !== null) {
+      stateMessage(
+        `join:${join.progress}:${join.present}`,
+        joinProgressText(join.progress, join.present, join.total, join.folder),
+        join.progress === "failed" ? "warning" : "info",
+        [button("Stop joining", () => void cancelJoin(selected.id))],
+      );
+      return;
+    }
+    if (sharing.state === "shared" && !sharing.onLatest && sharing.latest !== null) {
+      const base = sharing.baseNumber === null ? "" : ` Your copy is based on revision ${sharing.baseNumber}.`;
+      stateMessage(
+        `behind:${sharing.latest.revisionId}`,
+        `Revision ${sharing.latest.number} by ${sharing.latest.publisher} is newer than your copy.${base} You can't publish until your copy is based on the latest revision.`,
+        "info",
+      );
+    }
+  };
+
   const renderStateMessages = (selected: SkillSetDetail | null): void => {
     stateMessages.replaceChildren();
     if (selected === null || adding !== null) return;
@@ -508,6 +857,8 @@ export function mount(context: PackageMountContext): PackageUnmount {
         node.remove();
       }, actions));
     };
+    renderSharingMessages(selected, stateMessage);
+    if (sharingState(selected) === "available" || sharing?.join != null) return;
     if (selected.folder === null) {
       stateMessage(`unmapped:${selected.lastFolder ?? ""}`, unmappedText(selected.lastFolder), "info", [
         button("Map a folder", () => openAdd(selected.id, selected.lastFolder ?? "")),
@@ -528,6 +879,13 @@ export function mount(context: PackageMountContext): PackageUnmount {
     const selected = detail !== null && detail.id === selectedId ? detail : null;
     const summary = skillSets.find((skillSet) => skillSet.id === selectedId) ?? null;
     addPanel.hidden = adding === null;
+    const remote = summary !== null && adding === null && (summary.sharing === "available" || summary.joining);
+    if (joining !== null && (summary === null || joining.skillSetId !== summary.id || !remote || summary.joining)) joining = null;
+    joinPanel.hidden = joining === null;
+    if (joining !== null && summary !== null) renderJoin(joining, summary.name);
+    if (dialog !== null && (selected === null || adding !== null || sharing?.publication != null)) dialog = null;
+    renderDialog(adding === null ? selected : null);
+    headerActions.replaceChildren();
     if (adding !== null) {
       title.textContent = adding.skillSetId === null ? "Add a skill set" : (summary?.name ?? "Map a folder");
       status.textContent = adding.skillSetId === null ? "" : "Private · only you · not mapped to a folder";
@@ -537,9 +895,30 @@ export function mount(context: PackageMountContext): PackageUnmount {
       status.textContent = !loaded ? "Loading…" : skillSets.length === 0 ? "No skill sets yet" : "Select a skill set.";
     } else {
       title.textContent = summary.name;
-      status.textContent = `Private · only you · ${summary.folder ?? "not mapped to a folder"}`;
+      const latest = selected !== null && sharing !== null ? sharing.latest : null;
+      if (summary.joining) {
+        status.textContent = `Joining · ${latest === null ? "" : `${revisionByline(latest)} · `}${sharing?.join?.folder ?? ""}`;
+      } else if (summary.sharing === "available") {
+        status.textContent = `Available · ${latest === null ? `revision ${summary.revision ?? ""}` : revisionByline(latest)} · not on this computer`;
+        if (joining === null && selected !== null) {
+          headerActions.append(button("Join…", () => {
+            joining = { skillSetId: summary.id, path: "", review: null, confirmGit: false, busy: false, error: "" };
+            render();
+            joinPanel.querySelector<HTMLInputElement>("input.cloudless-input")?.focus();
+          }));
+        }
+      } else if (summary.sharing === "shared") {
+        const at = latest === null ? (summary.revision === null ? "" : ` · revision ${summary.revision}`) : ` · ${revisionByline(latest)}`;
+        status.textContent = `Shared with the Workspace${at} · ${summary.folder ?? "not mapped to a folder"}`;
+      } else {
+        status.textContent = `Private · only you · ${summary.folder ?? "not mapped to a folder"}`;
+      }
+      if (selected !== null && !remote) {
+        const action = sharingAction(selected);
+        if (action !== null) headerActions.append(action);
+      }
     }
-    const showTabs = summary !== null && adding === null;
+    const showTabs = summary !== null && adding === null && !remote;
     tabs.hidden = !showTabs;
     tabPanel.hidden = !showTabs;
     empty.hidden = !(loaded && skillSets.length === 0 && adding === null);
@@ -566,7 +945,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
       : tab === "files"
         ? renderFiles(selected)
         : tab === "revisions"
-          ? [element("p", "cloudless-help", "Not shared yet, so there are no revisions. Your files are only on this computer.")]
+          ? renderRevisions(selected)
           : renderSettings(selected);
     tabPanel.replaceChildren(...content);
   };
@@ -587,6 +966,8 @@ export function mount(context: PackageMountContext): PackageUnmount {
     if (id === null) {
       detail = null;
       files = null;
+      sharing = null;
+      revisions = null;
       render();
       return;
     }
@@ -596,9 +977,14 @@ export function mount(context: PackageMountContext): PackageUnmount {
       const listed = got.skillSet.folder === null
         ? null
         : await client.request("skillset.files", { skillSetId: id }, { signal: pending.signal });
+      const history = got.sharing.state === "private"
+        ? null
+        : await client.request("skillset.revisions", { skillSetId: id }, { signal: pending.signal });
       if (unmounted || mine !== generation) return;
       detail = got.skillSet;
       files = listed;
+      sharing = got.sharing;
+      revisions = history;
       render();
     } catch (error) {
       if (mine === generation) fail(error);
@@ -624,6 +1010,10 @@ export function mount(context: PackageMountContext): PackageUnmount {
     if (selectedId !== id) {
       detail = null;
       files = null;
+      sharing = null;
+      revisions = null;
+      dialog = null;
+      joining = null;
       confirmingUnmap = false;
     }
     selectedId = id;
@@ -633,6 +1023,8 @@ export function mount(context: PackageMountContext): PackageUnmount {
   }
 
   function openAdd(skillSetId: string | null, path: string): void {
+    joining = null;
+    dialog = null;
     adding = { skillSetId, path, preview: null, confirmGit: false, busy: false, error: "" };
     confirmingUnmap = false;
     render();
@@ -699,10 +1091,12 @@ export function mount(context: PackageMountContext): PackageUnmount {
     }
   }
 
-  /** Opens the native folder chooser; a selection is previewed at once. */
+  /** Opens the native folder chooser; a selection is previewed (or reviewed) at once. */
   async function choose(): Promise<void> {
-    const state = adding;
+    const state = adding ?? joining;
     if (state === null) return;
+    const current = () => adding === state || joining === state;
+    const selected = () => (state === joining ? reviewJoin() : preview());
     await picker?.close();
     picker = null;
     try {
@@ -710,26 +1104,137 @@ export function mount(context: PackageMountContext): PackageUnmount {
         "picker.choose",
         {},
         (event) => {
-          if (adding === state && event.outcome === "selected") {
+          if (current() && event.outcome === "selected") {
             state.path = event.path;
-            void preview();
+            void selected();
           }
         },
         {
           onTerminated: (error) => {
-            if (error !== null && adding === state) {
+            if (error !== null && current()) {
               state.error = refusalText(error, describePackageError(error));
               render();
             }
           },
         },
       );
-      if (unmounted || adding !== state) void opened.close();
+      if (unmounted || !current()) void opened.close();
       else picker = opened;
     } catch (error) {
-      if (unmounted || isAbortError(error) || adding !== state) return;
+      if (unmounted || isAbortError(error) || !current()) return;
       state.error = refusalText(error, describePackageError(error));
       render();
+    }
+  }
+
+  async function share(id: string): Promise<void> {
+    if (dialog?.kind !== "share") return;
+    const open = dialog;
+    open.busy = true;
+    render();
+    try {
+      await client.request("skillset.share", { skillSetId: id }, { signal: pending.signal });
+      if (dialog === open) dialog = null;
+      await refresh();
+    } catch (error) {
+      if (dialog === open) dialog = null;
+      render();
+      fail(error);
+    }
+  }
+
+  async function publishRevision(id: string): Promise<void> {
+    if (dialog?.kind !== "publish") return;
+    const open = dialog;
+    open.busy = true;
+    render();
+    try {
+      await client.request("skillset.publish", { skillSetId: id, summary: open.summary.trim() }, { signal: pending.signal });
+      if (dialog === open) dialog = null;
+      await refresh();
+    } catch (error) {
+      open.busy = false;
+      render();
+      fail(error);
+    }
+  }
+
+  async function cancelPublication(id: string): Promise<void> {
+    try {
+      await client.request("skillset.publication.cancel", { skillSetId: id }, { signal: pending.signal });
+      await refresh();
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  async function reviewJoin(): Promise<void> {
+    const state = joining;
+    if (state === null) return;
+    const path = state.path.trim();
+    if (path === "") {
+      state.error = "Choose a folder, or type its absolute path.";
+      render();
+      return;
+    }
+    state.busy = true;
+    state.error = "";
+    state.review = null;
+    render();
+    try {
+      const answer = await client.request(
+        "skillset.join.preview",
+        { skillSetId: state.skillSetId, path },
+        { signal: pending.signal },
+      );
+      if (joining !== state) return;
+      state.review = answer.review;
+      state.path = answer.review.folder;
+    } catch (error) {
+      if (unmounted || isAbortError(error) || joining !== state) return;
+      state.error = refusalText(error, describePackageError(error));
+    }
+    state.busy = false;
+    render();
+  }
+
+  async function startJoin(): Promise<void> {
+    const state = joining;
+    const review = state?.review ?? null;
+    if (state === null || review === null) return;
+    state.busy = true;
+    state.error = "";
+    render();
+    try {
+      await client.request(
+        "skillset.join",
+        { skillSetId: state.skillSetId, path: review.folder, revisionId: review.revisionId, confirmGit: state.confirmGit },
+        { signal: pending.signal },
+      );
+      if (joining === state) joining = null;
+      await refresh();
+    } catch (error) {
+      if (unmounted || isAbortError(error) || joining !== state) return;
+      state.busy = false;
+      state.review = null;
+      state.error = refusalText(error, describePackageError(error));
+      render();
+    }
+  }
+
+  function closeJoin(): void {
+    joining = null;
+    void picker?.close();
+    picker = null;
+    render();
+  }
+
+  async function cancelJoin(id: string): Promise<void> {
+    try {
+      await client.request("skillset.join.cancel", { skillSetId: id }, { signal: pending.signal });
+      await refresh();
+    } catch (error) {
+      fail(error);
     }
   }
 
@@ -775,7 +1280,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
 
   // Opening the page rescans (through `refresh`), and so does regaining focus (D4).
   const onFocus = (): void => {
-    if (!unmounted && document.visibilityState !== "hidden" && adding === null) void loadDetail();
+    if (!unmounted && document.visibilityState !== "hidden" && adding === null && joining === null) void loadDetail();
   };
   window.addEventListener("focus", onFocus);
   document.addEventListener("visibilitychange", onFocus);

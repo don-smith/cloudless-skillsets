@@ -1,5 +1,7 @@
 // Generated from ui-contract.json by cloudless-contract-types. Do not edit.
 
+export type ErrorCode = string;
+
 export type File = {
   readonly "executable": boolean;
   readonly "path": string;
@@ -19,7 +21,20 @@ export type FolderProblem = "folder_missing" | "manifest_invalid" | "unreadable"
 
 export type IgnorePattern = string;
 
+export type Join = {
+  readonly "errorCode": ErrorCode | null;
+  readonly "folder": FolderPath;
+  readonly "present": number;
+  readonly "progress": JoinProgress;
+  readonly "revisionId": RecordId;
+  readonly "total": number;
+};
+
+export type JoinProgress = "queued" | "waiting_for_key" | "fetching" | "unavailable" | "writing" | "failed";
+
 export type ManifestProblem = "manifest_missing" | "manifest_unreadable" | "manifest_too_large" | "manifest_not_json" | "manifest_not_object" | "name_missing" | "name_invalid" | "description_invalid" | "ignore_invalid" | "readme_missing" | "too_many_files";
+
+export type OperationId = string;
 
 export type PanelLayout = {
   readonly [key: string]: PanelLayoutEntry;
@@ -44,6 +59,74 @@ export type Preview = {
   readonly "skills": number;
   readonly "truncated": boolean;
 };
+
+export type Publication = {
+  readonly "errorCode": ErrorCode | null;
+  readonly "kind": "share" | "publish";
+  readonly "operationId": OperationId;
+  readonly "state": "captured" | "ready" | "admitted" | "committed";
+  readonly "waitingForCreator": boolean;
+};
+
+export type Publisher = string;
+
+export type RecordId = string;
+
+export type Review = {
+  readonly "bytes": number;
+  readonly "files": readonly ReviewFile[];
+  readonly "folder": FolderPath;
+  readonly "folderExists": boolean;
+  readonly "gitRoot": string | null;
+  readonly "name": string;
+  readonly "number": number;
+  readonly "revisionId": RecordId;
+  readonly "scripts": number;
+};
+
+export type ReviewFile = {
+  readonly "checked": boolean;
+  readonly "executable": boolean;
+  readonly "path": string;
+  readonly "script": boolean;
+  readonly "secrets": readonly Finding[];
+  readonly "size": number;
+};
+
+export type Revision = {
+  readonly "base": boolean;
+  readonly "changesScripts": boolean;
+  readonly "fileCount": number;
+  readonly "latest": boolean;
+  readonly "number": number;
+  readonly "parentId": RecordId | null;
+  readonly "publisher": Publisher;
+  readonly "publisherKey": string;
+  readonly "revisionId": RecordId;
+  readonly "sentAt": number;
+  readonly "signed": boolean;
+  readonly "summary": string;
+};
+
+export type RevisionRef = {
+  readonly "number": number;
+  readonly "publisher": Publisher;
+  readonly "revisionId": RecordId;
+  readonly "sentAt": number;
+};
+
+export type Sharing = {
+  readonly "baseNumber": number | null;
+  readonly "baseRevisionId": RecordId | null;
+  readonly "enabled": boolean;
+  readonly "join": Join | null;
+  readonly "latest": RevisionRef | null;
+  readonly "onLatest": boolean;
+  readonly "publication": Publication | null;
+  readonly "state": SharingState;
+};
+
+export type SharingState = "private" | "shared" | "available";
 
 export type Skill = {
   readonly "description": string | null;
@@ -74,8 +157,11 @@ export type SkillSetSummary = {
   readonly "agentEnabled": boolean;
   readonly "folder": string | null;
   readonly "id": SkillSetId;
+  readonly "joining": boolean;
   readonly "name": string;
   readonly "problem": FolderProblem | null;
+  readonly "revision": number | null;
+  readonly "sharing": SharingState;
 };
 
 export type UiState = {
@@ -109,12 +195,50 @@ export type PackageContract = {
     readonly "skillset.get": { readonly request: {
         readonly "skillSetId": SkillSetId;
       }; readonly response: {
+        readonly "sharing": Sharing;
         readonly "skillSet": SkillSetDetail;
+      } };
+    readonly "skillset.join": { readonly request: {
+        readonly "confirmGit"?: boolean;
+        readonly "path": FolderPath;
+        readonly "revisionId": RecordId;
+        readonly "skillSetId": SkillSetId;
+      }; readonly response: {
+        readonly "folder": FolderPath;
+      } };
+    readonly "skillset.join.cancel": { readonly request: {
+        readonly "skillSetId": SkillSetId;
+      }; readonly response: Record<string, never> };
+    readonly "skillset.join.preview": { readonly request: {
+        readonly "path": FolderPath;
+        readonly "skillSetId": SkillSetId;
+      }; readonly response: {
+        readonly "review": Review;
       } };
     readonly "skillset.preview": { readonly request: {
         readonly "path": FolderPath;
       }; readonly response: {
         readonly "preview": Preview;
+      } };
+    readonly "skillset.publication.cancel": { readonly request: {
+        readonly "skillSetId": SkillSetId;
+      }; readonly response: Record<string, never> };
+    readonly "skillset.publish": { readonly request: {
+        readonly "skillSetId": SkillSetId;
+        readonly "summary": string;
+      }; readonly response: {
+        readonly "operationId": OperationId;
+      } };
+    readonly "skillset.revisions": { readonly request: {
+        readonly "skillSetId": SkillSetId;
+      }; readonly response: {
+        readonly "revisions": readonly Revision[];
+        readonly "truncated": boolean;
+      } };
+    readonly "skillset.share": { readonly request: {
+        readonly "skillSetId": SkillSetId;
+      }; readonly response: {
+        readonly "operationId": OperationId;
       } };
     readonly "skillset.unmap": { readonly request: {
         readonly "skillSetId": SkillSetId;

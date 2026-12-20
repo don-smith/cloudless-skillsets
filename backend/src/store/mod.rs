@@ -6,6 +6,7 @@
 //! their contents are never copied here.
 
 pub mod migration;
+mod sharing;
 mod skill_sets;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 pub use migration::{LATEST_SCHEMA_VERSION, MigrationError};
+pub use sharing::{Capture, CapturedFile, Delivered, Intent, JoinRow, SealedInput};
 pub use skill_sets::{IndexedFile, MappingError, MappingRow, ScanRecord, SkillSetRow};
 
 /// The database's file name inside the Package Data Directory.
@@ -31,6 +33,9 @@ pub enum StoreError {
     Storage(rusqlite::Error),
     /// The database was written by a newer version of this Package.
     UnsupportedSchema(i64),
+    /// The write contradicts what is stored: a record delivered twice with different bytes, a
+    /// second pending publication, or a folder reserved twice.
+    Conflict,
 }
 
 impl std::fmt::Display for StoreError {
@@ -38,6 +43,7 @@ impl std::fmt::Display for StoreError {
         match self {
             Self::Storage(cause) => write!(f, "{cause}"),
             Self::UnsupportedSchema(version) => write!(f, "unsupported schema version {version}"),
+            Self::Conflict => write!(f, "conflicting write"),
         }
     }
 }
@@ -69,6 +75,12 @@ pub struct SkillSetSummary {
     pub agent_enabled: bool,
     /// What the latest scan found wrong with the folder, if anything.
     pub problem: Option<String>,
+    /// `private`, `shared`, or `available` (shared by someone, not on this Installation yet).
+    pub sharing: &'static str,
+    /// The number of the latest revision, for a shared skill set.
+    pub revision: Option<u64>,
+    /// A join is downloading it into a folder.
+    pub joining: bool,
 }
 
 /// The open database.
@@ -111,6 +123,9 @@ impl Store {
                 folder: row.get(2)?,
                 agent_enabled: row.get(3)?,
                 problem: row.get(4)?,
+                sharing: "private",
+                revision: None,
+                joining: false,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

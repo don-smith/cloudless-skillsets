@@ -26,6 +26,8 @@ pub enum Refusal {
     GitWorkingTree { git_root: String },
     /// The folder holds more files than a skill set may.
     TooManyFiles { limit: usize },
+    /// Joining needs an empty or new folder, and this one holds something.
+    NotEmpty,
 }
 
 impl Refusal {
@@ -42,6 +44,7 @@ impl Refusal {
             Self::OverlappingMapping => "overlapping_mapping",
             Self::GitWorkingTree { .. } => "git_working_tree",
             Self::TooManyFiles { .. } => "too_many_files",
+            Self::NotEmpty => "not_empty",
         }
     }
 }
@@ -86,6 +89,61 @@ pub fn check_root(
         return Err(Refusal::OverlappingMapping);
     }
     Ok(root)
+}
+
+/// Checks a folder to join a shared skill set into: an empty folder, or a new one whose parent
+/// exists. Returns its canonical form and whether it exists already.
+///
+/// # Errors
+///
+/// Returns the first check the folder fails; a folder that holds anything is `NotEmpty`.
+pub fn check_join_root(
+    path: &str,
+    data_directory: &Path,
+    mapped: &[String],
+) -> Result<(PathBuf, bool), Refusal> {
+    let requested = Path::new(path);
+    if !requested.is_absolute() {
+        return Err(Refusal::NotAbsolute);
+    }
+    if std::fs::symlink_metadata(requested).is_ok() {
+        let root = check_root(path, data_directory, mapped)?;
+        let mut entries = std::fs::read_dir(&root).map_err(|_| Refusal::Unreadable)?;
+        if entries.next().is_some() {
+            return Err(Refusal::NotEmpty);
+        }
+        return Ok((root, true));
+    }
+    let name = match requested.file_name() {
+        Some(name)
+            if requested
+                .components()
+                .next_back()
+                .is_some_and(|c| matches!(c, std::path::Component::Normal(_))) =>
+        {
+            name.to_owned()
+        }
+        _ => return Err(Refusal::NotFound),
+    };
+    let parent = requested.parent().ok_or(Refusal::NotFound)?;
+    let parent = parent.canonicalize().map_err(|_| Refusal::NotFound)?;
+    if !parent.is_dir() {
+        return Err(Refusal::NotADirectory);
+    }
+    let root = parent.join(name);
+    if root.to_str().is_none() {
+        return Err(Refusal::NotFound);
+    }
+    let data = data_directory
+        .canonicalize()
+        .unwrap_or_else(|_| data_directory.to_owned());
+    if root.starts_with(&data) {
+        return Err(Refusal::InsideDataDirectory);
+    }
+    if overlaps(&root, mapped) {
+        return Err(Refusal::OverlappingMapping);
+    }
+    Ok((root, false))
 }
 
 /// Whether `root` is, contains or is inside one of `mapped`.

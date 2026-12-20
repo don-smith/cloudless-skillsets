@@ -62,6 +62,9 @@ fn lists_skill_sets_by_name_with_their_folder_when_mapped() {
                 folder: None,
                 agent_enabled: true,
                 problem: None,
+                sharing: "private",
+                revision: None,
+                joining: false,
             },
             SkillSetSummary {
                 id: ID_A.to_owned(),
@@ -69,6 +72,9 @@ fn lists_skill_sets_by_name_with_their_folder_when_mapped() {
                 folder: Some("/home/someone/zeta".to_owned()),
                 agent_enabled: true,
                 problem: None,
+                sharing: "private",
+                revision: None,
+                joining: false,
             },
         ]
     );
@@ -136,7 +142,7 @@ fn a_version_1_database_upgrades_and_keeps_its_rows() {
         transaction.commit().unwrap();
     }
     let store = Store::open(directory.path()).unwrap();
-    assert_eq!(user_version(directory.path()), 2);
+    assert_eq!(user_version(directory.path()), LATEST_SCHEMA_VERSION);
     let row = store.skill_set(ID_A).unwrap().unwrap();
     assert_eq!(row.name, "Old");
     assert!(row.agent_enabled, "the switch defaults to on");
@@ -296,4 +302,152 @@ fn record_scan_reports_only_real_changes() {
 
     // An unknown or unmapped skill set is left alone.
     assert!(!store.record_scan(ID_B, &scan).unwrap());
+}
+
+#[test]
+fn a_version_2_database_upgrades_with_no_base_and_no_shared_records() {
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let mut raw = Connection::open(directory.path().join(DATABASE_NAME)).unwrap();
+        let transaction = raw.transaction().unwrap();
+        transaction
+            .execute_batch(include_str!("../../migrations/0001_init.sql"))
+            .unwrap();
+        transaction
+            .execute_batch(include_str!("../../migrations/0002_private_skill_sets.sql"))
+            .unwrap();
+        transaction.pragma_update(None, "user_version", 2).unwrap();
+        transaction
+            .execute(
+                "INSERT INTO skill_sets (id, name, created_at) VALUES (?1, 'Old', 1)",
+                params![ID_A],
+            )
+            .unwrap();
+        transaction
+            .execute(
+                "INSERT INTO mappings (skill_set_id, folder, mapped_at) VALUES (?1, '/old', 1)",
+                params![ID_A],
+            )
+            .unwrap();
+        transaction.commit().unwrap();
+    }
+    let store = Store::open(directory.path()).unwrap();
+    assert_eq!(user_version(directory.path()), 3);
+    assert_eq!(store.base_revision(ID_A).unwrap(), None);
+    assert_eq!(store.shared_cursor().unwrap(), None);
+    assert!(store.shared_inputs(0).unwrap().is_empty());
+}
+
+fn delivered<'a>(cursor: &'a str, id: &'a str, sealed: &'a [u8]) -> super::Delivered<'a> {
+    super::Delivered {
+        cursor,
+        id,
+        order: "01",
+        author: "aa",
+        purpose: "skillset.revision",
+        signature: "sig",
+        sealed,
+    }
+}
+
+#[test]
+fn the_inbox_takes_a_record_twice_only_when_it_is_the_same() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(directory.path()).unwrap();
+    let id = "a".repeat(64);
+    store.ingest(&delivered("c1", &id, b"sealed")).unwrap();
+    store.ingest(&delivered("c2", &id, b"sealed")).unwrap();
+    assert_eq!(store.shared_cursor().unwrap().as_deref(), Some("c2"));
+    assert_eq!(store.shared_inputs(0).unwrap().len(), 1);
+    assert!(matches!(
+        store.ingest(&delivered("c3", &id, b"other")),
+        Err(StoreError::Conflict)
+    ));
+    assert_eq!(store.shared_cursor().unwrap().as_deref(), Some("c2"));
+    store.reset_shared_cursor().unwrap();
+    assert_eq!(store.shared_cursor().unwrap(), None);
+}
+
+fn capture() -> super::Capture {
+    super::Capture {
+        name: "Kit".to_owned(),
+        summary: String::new(),
+        parent: None,
+        nonce: "0".repeat(32),
+        sent_at: 1,
+        files: vec![super::CapturedFile {
+            path: "README.md".to_owned(),
+            sha256: "b".repeat(64),
+            size: 3,
+            executable: false,
+        }],
+    }
+}
+
+#[test]
+fn an_intent_moves_from_capture_to_complete_and_sets_the_base() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(directory.path()).unwrap();
+    store.create(ID_A, "/kit", "Kit", None).unwrap();
+    let op = "1".repeat(32);
+    store
+        .capture_intent(&op, ID_A, "share", "aa", &capture())
+        .unwrap();
+    assert!(matches!(
+        store.capture_intent(&"2".repeat(32), ID_A, "share", "aa", &capture()),
+        Err(StoreError::Conflict)
+    ));
+    assert_eq!(
+        store.pending_intent(ID_A).unwrap().unwrap().state,
+        "captured"
+    );
+    assert_eq!(store.captured_content().unwrap().len(), 1);
+    store
+        .save_import(&op, &"b".repeat(64), &"c".repeat(64), 3)
+        .unwrap();
+    store.ready_intent(&op, b"bytes").unwrap();
+    store.admit_intent(&op, "generation").unwrap();
+    assert!(
+        !store.cancel_intent(&op).unwrap(),
+        "an admitted intent is past cancelling"
+    );
+    store.refused_intent(&op, "capability_unavailable").unwrap();
+    let intent = store.intent(&op).unwrap().unwrap();
+    assert_eq!(intent.state, "ready");
+    assert_eq!(intent.admitted_generation, None);
+    assert_eq!(intent.error_code.as_deref(), Some("capability_unavailable"));
+    store.admit_intent(&op, "generation").unwrap();
+    store.committed_intent(&op, &"d".repeat(64)).unwrap();
+    let swept = store.finish_intent(&op).unwrap();
+    assert_eq!(swept, vec!["b".repeat(64)]);
+    assert_eq!(store.base_revision(ID_A).unwrap(), Some("d".repeat(64)));
+    assert!(store.pending_intent(ID_A).unwrap().is_none());
+    assert!(store.captured_content().unwrap().is_empty());
+    assert!(store.imported_blobs(&op).unwrap().is_empty());
+}
+
+#[test]
+fn a_join_reserves_its_folder_and_becomes_a_mapping() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(directory.path()).unwrap();
+    store
+        .insert_join(ID_B, "/joined", &"e".repeat(64), 2)
+        .unwrap();
+    assert!(matches!(
+        store.insert_join(ID_A, "/joined", &"e".repeat(64), 2),
+        Err(StoreError::Conflict)
+    ));
+    assert!(
+        store
+            .reserved_folders()
+            .unwrap()
+            .contains(&(ID_B.to_owned(), "/joined".to_owned()))
+    );
+    assert!(store.update_join(ID_B, "fetching", 1, None).unwrap());
+    assert!(!store.update_join(ID_B, "fetching", 1, None).unwrap());
+    store.complete_join(ID_B, "Joined", None).unwrap();
+    assert!(store.joins().unwrap().is_empty());
+    let row = store.skill_set(ID_B).unwrap().unwrap();
+    assert_eq!(row.mapping.unwrap().folder, "/joined");
+    assert_eq!(store.base_revision(ID_B).unwrap(), Some("e".repeat(64)));
 }

@@ -34,7 +34,20 @@ export const PACKAGE_STYLES = `
 
   /* The main view */
   .skill-set-main { display: flex; flex-direction: column; gap: .7rem; padding: .9rem 1.2rem; min-width: 0; }
+  .skill-set-header { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
+  .header-text { min-width: 0; }
+  .header-actions { display: flex; gap: .4rem; flex: none; }
+  .header-actions:empty { display: none; }
   .skill-set-header h1 { font-size: 1.15rem; }
+  .dialog-panel:empty { display: none; }
+  .dialog-panel h2 { font-size: 1rem; }
+  .summary-count { font-size: .75rem; justify-self: end; }
+  .summary-count.is-over { color: var(--cloudless-color-danger); }
+  .revision-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+  .revision { padding: .5rem 0; border-bottom: 1px solid var(--cloudless-color-border); }
+  .revision-head { display: flex; align-items: center; gap: .4rem; }
+  .revision-summary { margin-top: .2rem; overflow-wrap: anywhere; }
+  .revision-meta { margin-top: .2rem; color: var(--cloudless-color-text-muted); font-size: .8rem; }
   .skill-set-status { margin-top: .1rem; color: var(--cloudless-color-text-muted); font-size: .85rem; overflow-wrap: anywhere; }
 
   /* Messages: a left border marks the tone; the background stays neutral. */

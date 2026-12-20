@@ -113,6 +113,9 @@ async fn preview_then_create_a_private_skill_set_from_a_folder_with_content() {
             "folder": at(&folder.canonicalize().unwrap()),
             "agentEnabled": true,
             "problem": null,
+            "sharing": "private",
+            "revision": null,
+            "joining": false,
         }])
     );
 

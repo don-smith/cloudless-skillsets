@@ -47,7 +47,10 @@
         "name",
         "folder",
         "agentEnabled",
-        "problem"
+        "problem",
+        "sharing",
+        "revision",
+        "joining"
       ],
       "properties": {
         "id": {
@@ -82,6 +85,24 @@
               "type": "null"
             }
           ]
+        },
+        "sharing": {
+          "$ref": "#/$defs/sharingState"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "joining": {
+          "type": "boolean"
         }
       }
     },
@@ -438,6 +459,412 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 200
+    },
+    "sharingState": {
+      "type": "string",
+      "enum": [
+        "private",
+        "shared",
+        "available"
+      ]
+    },
+    "recordId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "operationId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "errorCode": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "publisher": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 512
+    },
+    "revisionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revisionId",
+        "number",
+        "sentAt",
+        "publisher"
+      ],
+      "properties": {
+        "revisionId": {
+          "$ref": "#/$defs/recordId"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sentAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publisher": {
+          "$ref": "#/$defs/publisher"
+        }
+      }
+    },
+    "publication": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "kind",
+        "state",
+        "errorCode",
+        "waitingForCreator"
+      ],
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/operationId"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "share",
+            "publish"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "captured",
+            "ready",
+            "admitted",
+            "committed"
+          ]
+        },
+        "errorCode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/errorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "waitingForCreator": {
+          "type": "boolean"
+        }
+      }
+    },
+    "joinProgress": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "waiting_for_key",
+        "fetching",
+        "unavailable",
+        "writing",
+        "failed"
+      ]
+    },
+    "join": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "folder",
+        "revisionId",
+        "progress",
+        "present",
+        "total",
+        "errorCode"
+      ],
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/folderPath"
+        },
+        "revisionId": {
+          "$ref": "#/$defs/recordId"
+        },
+        "progress": {
+          "$ref": "#/$defs/joinProgress"
+        },
+        "present": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "errorCode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/errorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "sharing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "enabled",
+        "latest",
+        "baseRevisionId",
+        "baseNumber",
+        "onLatest",
+        "publication",
+        "join"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/sharingState"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "latest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/revisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseRevisionId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/recordId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseNumber": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "onLatest": {
+          "type": "boolean"
+        },
+        "publication": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/publication"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "join": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/join"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revisionId",
+        "number",
+        "parentId",
+        "publisher",
+        "publisherKey",
+        "sentAt",
+        "summary",
+        "changesScripts",
+        "signed",
+        "fileCount",
+        "latest",
+        "base"
+      ],
+      "properties": {
+        "revisionId": {
+          "$ref": "#/$defs/recordId"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/recordId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "publisher": {
+          "$ref": "#/$defs/publisher"
+        },
+        "publisherKey": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sentAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1120
+        },
+        "changesScripts": {
+          "type": "boolean"
+        },
+        "signed": {
+          "type": "boolean"
+        },
+        "fileCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "latest": {
+          "type": "boolean"
+        },
+        "base": {
+          "type": "boolean"
+        }
+      }
+    },
+    "reviewFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "size",
+        "executable",
+        "script",
+        "secrets",
+        "checked"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "script": {
+          "type": "boolean"
+        },
+        "secrets": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        },
+        "checked": {
+          "type": "boolean"
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "folder",
+        "folderExists",
+        "gitRoot",
+        "revisionId",
+        "number",
+        "name",
+        "files",
+        "scripts",
+        "bytes"
+      ],
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/folderPath"
+        },
+        "folderExists": {
+          "type": "boolean"
+        },
+        "gitRoot": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revisionId": {
+          "$ref": "#/$defs/recordId"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/reviewFile"
+          }
+        },
+        "scripts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
     }
   },
   "requests": {
@@ -584,11 +1011,15 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "skillSet"
+          "skillSet",
+          "sharing"
         ],
         "properties": {
           "skillSet": {
             "$ref": "#/$defs/skillSetDetail"
+          },
+          "sharing": {
+            "$ref": "#/$defs/sharing"
           }
         }
       }
@@ -716,6 +1147,203 @@
             "$ref": "#/$defs/folderPath"
           }
         }
+      }
+    },
+    "skillset.share": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillSetId"
+        ],
+        "properties": {
+          "skillSetId": {
+            "$ref": "#/$defs/skillSetId"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operationId"
+        ],
+        "properties": {
+          "operationId": {
+            "$ref": "#/$defs/operationId"
+          }
+        }
+      }
+    },
+    "skillset.publish": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillSetId",
+          "summary"
+        ],
+        "properties": {
+          "skillSetId": {
+            "$ref": "#/$defs/skillSetId"
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1120
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operationId"
+        ],
+        "properties": {
+          "operationId": {
+            "$ref": "#/$defs/operationId"
+          }
+        }
+      }
+    },
+    "skillset.publication.cancel": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillSetId"
+        ],
+        "properties": {
+          "skillSetId": {
+            "$ref": "#/$defs/skillSetId"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    "skillset.revisions": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillSetId"
+        ],
+        "properties": {
+          "skillSetId": {
+            "$ref": "#/$defs/skillSetId"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revisions",
+          "truncated"
+        ],
+        "properties": {
+          "revisions": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/$defs/revision"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "skillset.join.preview": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillSetId",
+          "path"
+        ],
+        "properties": {
+          "skillSetId": {
+            "$ref": "#/$defs/skillSetId"
+          },
+          "path": {
+            "$ref": "#/$defs/folderPath"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "review"
+        ],
+        "properties": {
+          "review": {
+            "$ref": "#/$defs/review"
+          }
+        }
+      }
+    },
+    "skillset.join": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillSetId",
+          "path",
+          "revisionId"
+        ],
+        "properties": {
+          "skillSetId": {
+            "$ref": "#/$defs/skillSetId"
+          },
+          "path": {
+            "$ref": "#/$defs/folderPath"
+          },
+          "revisionId": {
+            "$ref": "#/$defs/recordId"
+          },
+          "confirmGit": {
+            "type": "boolean"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "folder"
+        ],
+        "properties": {
+          "folder": {
+            "$ref": "#/$defs/folderPath"
+          }
+        }
+      }
+    },
+    "skillset.join.cancel": {
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillSetId"
+        ],
+        "properties": {
+          "skillSetId": {
+            "$ref": "#/$defs/skillSetId"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
       }
     }
   },

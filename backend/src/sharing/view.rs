@@ -1,0 +1,349 @@
+//! What the page shows of sharing: the list with shared and available skill sets, the sharing
+//! state of one skill set, and its revisions.
+
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
+
+use cloudless_package_sdk::BackendError;
+use cloudless_package_sdk::capabilities::principals::PrincipalKind;
+use serde::Serialize;
+
+use super::Inner;
+use super::publish::{PublicationView, view as publication_view};
+use crate::service::{SkillSetView, lock, storage_error};
+use crate::store::{JoinRow, SkillSetSummary};
+
+/// The most revisions one `skillset.revisions` response lists, newest first.
+pub const MAX_LISTED_REVISIONS: usize = 500;
+
+/// Display labels of current Principals by signing key, or `None` when the lookup failed.
+pub struct Names(Option<HashMap<String, String>>);
+
+impl Names {
+    /// A Person's name, `Person · <fingerprint>` for one without a name, or the key's first 12
+    /// characters for a key no current Principal has (or when the lookup failed).
+    #[must_use]
+    pub fn label(&self, key: &str) -> String {
+        self.0
+            .as_ref()
+            .and_then(|labels| labels.get(key).cloned())
+            .unwrap_or_else(|| key.chars().take(12).collect())
+    }
+}
+
+/// The labels of current Principals. Names are cosmetic, so a slow or failed lookup never holds
+/// a response up for more than two seconds.
+pub async fn names(inner: &Inner) -> Names {
+    let Ok(Ok(snapshot)) =
+        tokio::time::timeout(Duration::from_secs(2), inner.principals.current()).await
+    else {
+        return Names(None);
+    };
+    Names(Some(
+        snapshot
+            .principals
+            .into_iter()
+            .flat_map(|principal| {
+                let label = principal.name.unwrap_or_else(|| {
+                    let kind = match principal.kind {
+                        PrincipalKind::Person => "Person",
+                        PrincipalKind::Agent => "Agent",
+                    };
+                    format!("{kind} · {}", principal.fingerprint)
+                });
+                principal
+                    .keys
+                    .into_iter()
+                    .map(move |key| (key, label.clone()))
+            })
+            .collect(),
+    ))
+}
+
+/// Adds sharing to the list: a shared skill set gets its latest revision number, and a shared
+/// skill set this Installation does not know yet is listed as `available`.
+#[must_use]
+pub fn list(
+    inner: Option<&Inner>,
+    mut local: Vec<SkillSetSummary>,
+    joins: &[JoinRow],
+) -> Vec<SkillSetSummary> {
+    let Some(inner) = inner else {
+        return local;
+    };
+    let projection = inner
+        .projection
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let latest = projection.latest_by_skill_set();
+    let joining = |id: &str| joins.iter().any(|join| join.skill_set_id == id);
+    for summary in &mut local {
+        if let Some(revision) = latest.get(summary.id.as_str()) {
+            summary.sharing = if summary.folder.is_some() {
+                "shared"
+            } else {
+                "available"
+            };
+            summary.revision = Some(revision.number);
+            summary.joining = joining(&summary.id);
+        }
+    }
+    for (id, revision) in latest {
+        if local.iter().any(|summary| summary.id == id) {
+            continue;
+        }
+        local.push(SkillSetSummary {
+            id: id.to_owned(),
+            name: revision.revision.name.clone(),
+            folder: None,
+            agent_enabled: false,
+            problem: None,
+            sharing: "available",
+            revision: Some(revision.number),
+            joining: joining(id),
+        });
+    }
+    local.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    local
+}
+
+/// One revision, in short.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionRef {
+    pub revision_id: String,
+    pub number: u64,
+    pub sent_at: u64,
+    pub publisher: String,
+}
+
+/// A join in progress.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinView {
+    pub folder: String,
+    pub revision_id: String,
+    pub progress: String,
+    pub present: u64,
+    pub total: u64,
+    pub error_code: Option<String>,
+}
+
+/// The sharing state of one skill set.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharingView {
+    /// `private`, `shared` (mapped here), or `available` (shared, not mapped here).
+    pub state: &'static str,
+    /// Whether this activation can share at all.
+    pub enabled: bool,
+    pub latest: Option<RevisionRef>,
+    /// The revision the mapped folder is based on, and its number when it is known.
+    pub base_revision_id: Option<String>,
+    pub base_number: Option<u64>,
+    /// The mapped folder is based on the latest revision.
+    pub on_latest: bool,
+    pub publication: Option<PublicationView>,
+    pub join: Option<JoinView>,
+}
+
+impl SharingView {
+    /// Sharing for an activation without the sharing capabilities.
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self {
+            state: "private",
+            enabled: false,
+            latest: None,
+            base_revision_id: None,
+            base_number: None,
+            on_latest: false,
+            publication: None,
+            join: None,
+        }
+    }
+}
+
+/// The sharing state of one skill set.
+///
+/// # Errors
+///
+/// Returns a storage error.
+pub async fn sharing(inner: &Arc<Inner>, skill_set_id: &str) -> Result<SharingView, BackendError> {
+    let worker = inner.clone();
+    let id = skill_set_id.to_owned();
+    let (mapped, base, intent, join) = super::blocking(move || {
+        let store = lock(&worker.shared.store);
+        let mapped = store
+            .skill_set(&id)
+            .map_err(|error| storage_error(&error))?
+            .is_some_and(|row| row.mapping.is_some());
+        let base = store
+            .base_revision(&id)
+            .map_err(|error| storage_error(&error))?;
+        let intent = store
+            .pending_intent(&id)
+            .map_err(|error| storage_error(&error))?;
+        let join = store
+            .joins()
+            .map_err(|error| storage_error(&error))?
+            .into_iter()
+            .find(|join| join.skill_set_id == id);
+        Ok((mapped, base, intent, join))
+    })
+    .await?;
+    let (latest, base_number) = {
+        let projection = inner
+            .projection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (
+            projection.latest(skill_set_id).cloned(),
+            base.as_ref()
+                .and_then(|base| projection.revisions.get(base))
+                .map(|revision| revision.number),
+        )
+    };
+    let names = if latest.is_some() {
+        Some(names(inner).await)
+    } else {
+        None
+    };
+    let state = match (&latest, mapped) {
+        (None, _) => "private",
+        (Some(_), true) => "shared",
+        (Some(_), false) => "available",
+    };
+    Ok(SharingView {
+        state,
+        enabled: true,
+        on_latest: latest
+            .as_ref()
+            .is_some_and(|latest| base.as_deref() == Some(latest.id.as_str())),
+        latest: latest.map(|latest| RevisionRef {
+            publisher: names
+                .as_ref()
+                .map(|names| names.label(&crate::folder::codec::hex(&latest.revision.author)))
+                .unwrap_or_default(),
+            revision_id: latest.id,
+            number: latest.number,
+            sent_at: latest.revision.sent_at,
+        }),
+        base_revision_id: base,
+        base_number,
+        publication: intent.map(|intent| publication_view(inner, &intent)),
+        join: join.map(|join| JoinView {
+            folder: join.folder,
+            revision_id: join.revision_id,
+            progress: join.progress,
+            present: join.present,
+            total: join.total,
+            error_code: join.error_code,
+        }),
+    })
+}
+
+/// A shared skill set this Installation does not know, as the page describes it.
+#[must_use]
+pub fn available_detail(inner: &Inner, skill_set_id: &str) -> Option<SkillSetView> {
+    let latest = inner.latest(skill_set_id)?;
+    Some(SkillSetView {
+        id: skill_set_id.to_owned(),
+        name: latest.revision.name,
+        description: None,
+        folder: None,
+        last_folder: None,
+        agent_enabled: false,
+        problem: None,
+        manifest_problems: Vec::new(),
+        readme: None,
+        skills: Vec::new(),
+    })
+}
+
+/// One revision in the Revisions tab.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionView {
+    pub revision_id: String,
+    pub number: u64,
+    pub parent_id: Option<String>,
+    pub publisher: String,
+    pub publisher_key: String,
+    pub sent_at: u64,
+    pub summary: String,
+    pub changes_scripts: bool,
+    /// The publisher signed it and the signature was checked when it was opened.
+    pub signed: bool,
+    pub file_count: u64,
+    pub latest: bool,
+    pub base: bool,
+}
+
+/// The revisions tab.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionsView {
+    pub revisions: Vec<RevisionView>,
+    pub truncated: bool,
+}
+
+/// The revisions of a skill set, newest first.
+///
+/// # Errors
+///
+/// Returns a storage error.
+pub async fn revisions(
+    inner: &Arc<Inner>,
+    skill_set_id: &str,
+) -> Result<RevisionsView, BackendError> {
+    let worker = inner.clone();
+    let id = skill_set_id.to_owned();
+    let base = super::blocking(move || {
+        lock(&worker.shared.store)
+            .base_revision(&id)
+            .map_err(|error| storage_error(&error))
+    })
+    .await?;
+    let listed: Vec<crate::revision::Projected> = {
+        let projection = inner
+            .projection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        projection.of(skill_set_id).into_iter().cloned().collect()
+    };
+    let names = names(inner).await;
+    let total = listed.len();
+    let revisions = listed
+        .into_iter()
+        .take(MAX_LISTED_REVISIONS)
+        .enumerate()
+        .map(|(index, revision)| {
+            let key = crate::folder::codec::hex(&revision.revision.author);
+            RevisionView {
+                publisher: names.label(&key),
+                publisher_key: key,
+                base: base.as_deref() == Some(revision.id.as_str()),
+                latest: index == 0,
+                number: revision.number,
+                parent_id: revision.parent,
+                sent_at: revision.revision.sent_at,
+                summary: revision.revision.summary,
+                changes_scripts: revision.changes_scripts,
+                signed: true,
+                file_count: revision.revision.files.len() as u64,
+                revision_id: revision.id,
+            }
+        })
+        .collect();
+    Ok(RevisionsView {
+        revisions,
+        truncated: total > MAX_LISTED_REVISIONS,
+    })
+}
