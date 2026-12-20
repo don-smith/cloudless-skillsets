@@ -5,7 +5,7 @@
 
 use super::codec::{
     CodecError, MAX_CANONICAL_BYTES, MAX_CLOSES, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES,
-    Revision, RevisionFile, parse_hex,
+    Revision, RevisionFile, colliding_path, parse_hex,
 };
 
 const VECTOR_FIRST: &str = concat!(
@@ -229,6 +229,86 @@ fn paths_must_be_plain_relative_paths() {
     assert_eq!(long.encode(), Err(CodecError::PathInvalid));
     long.files[0].path = "a".repeat(255);
     assert!(long.encode().is_ok());
+}
+
+#[test]
+fn git_folders_and_temporary_names_are_invalid_paths() {
+    for path in [
+        ".git/config",
+        ".GIT/config",
+        ".Git/hooks/pre-commit",
+        "a/.git/x",
+        "a/.git",
+        ".git",
+        "skills/.gIt/config",
+        "README.md.cloudless-tmp",
+        "a/.b.cloudless-tmp",
+    ] {
+        let mut revision = first();
+        revision.files.truncate(1);
+        revision.files[0].path = path.to_owned();
+        assert_eq!(revision.encode(), Err(CodecError::PathInvalid), "{path:?}");
+    }
+    for path in [
+        ".gitignore",
+        ".github/workflows/ci.yml",
+        "a/git/x",
+        "my.git",
+        "a.cloudless-tmp/b",
+    ] {
+        let mut revision = first();
+        revision.files.truncate(1);
+        revision.files[0].path = path.to_owned();
+        assert!(revision.encode().is_ok(), "{path:?}");
+    }
+}
+
+#[test]
+fn a_received_revision_with_a_git_path_is_refused() {
+    // The bytes of a valid revision with `.gid/config`, then the one byte that makes it `.git`:
+    // the same length and order, so only the path rule can refuse it.
+    let mut revision = first();
+    revision.files.truncate(1);
+    revision.files[0].path = ".gid/config".to_owned();
+    let mut bytes = revision.encode().unwrap();
+    let at = bytes
+        .windows(11)
+        .position(|window| window == b".gid/config")
+        .unwrap();
+    bytes[at + 3] = b't';
+    assert_eq!(Revision::decode(&bytes), Err(CodecError::PathInvalid));
+    bytes[at + 1] = b'G';
+    bytes[at + 2] = b'I';
+    bytes[at + 3] = b'T';
+    assert_eq!(Revision::decode(&bytes), Err(CodecError::PathInvalid));
+}
+
+#[test]
+fn paths_that_collide_on_some_file_system_are_refused() {
+    for pair in [
+        ["README.md", "readme.md"],
+        ["Docs/a.md", "docs/A.md"],
+        ["a", "a/b"],
+        ["A", "a/b"],
+        ["a/B", "a/b/c"],
+    ] {
+        let mut sorted = pair;
+        sorted.sort_unstable();
+        let mut revision = first();
+        revision.files.truncate(1);
+        let file = revision.files[0].clone();
+        revision.files = sorted
+            .iter()
+            .map(|path| RevisionFile {
+                path: (*path).to_owned(),
+                ..file.clone()
+            })
+            .collect();
+        assert_eq!(revision.encode(), Err(CodecError::PathsCollide), "{pair:?}");
+    }
+    assert_eq!(colliding_path(["a/b", "a"]), Some("a"));
+    assert_eq!(colliding_path(["a", "A"]), Some("A"));
+    assert_eq!(colliding_path(["a/b", "a/c", "ab", "b/a"]), None);
 }
 
 #[test]

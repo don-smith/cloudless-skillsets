@@ -25,7 +25,7 @@ All integers are unsigned big endian. Keys, record IDs, blob IDs and hashes are 
 | summary length | 2 | Then the summary: 0 to 280 Unicode scalar values, no control characters. |
 | file count | 2 | 1 to 1,000. |
 | files | | Strictly ascending by path bytes (no duplicates). Each file: |
-| · path length | 1 | Then the path: 1 to 255 bytes, relative, `/`-separated, no empty, `.` or `..` component, no backslash or control character. |
+| · path length | 1 | Then the path: 1 to 255 bytes, relative, `/`-separated, no empty, `.` or `..` component, no backslash or control character, no component equal to `.git` in any ASCII case, and not ending in `.cloudless-tmp`. |
 | · blob ID | 32 | |
 | · SHA-256 | 32 | Of the plaintext. |
 | · size | 8 | At most 16 MiB (16,777,216). |
@@ -34,12 +34,21 @@ All integers are unsigned big endian. Keys, record IDs, blob IDs and hashes are 
 Further rules:
 
 - The sizes of all files together are at most 64 MiB (67,108,864).
+- No two paths collide on a case-insensitive file system: no two are equal once lowercased,
+  and no path, lowercased, is a folder of another (`a` and `a/b`, `A` and `a/b`). Such a
+  revision is invalid (`paths_collide`), not merely unappliable.
 - One blob ID names one content: two files with the same blob ID have the same SHA-256 and
   size.
 - The whole record is at most 262,144 bytes, the record log's canonical limit. With long
   paths this refuses a set before it reaches 1,000 files (1,000 files of 255-byte paths
   would need 329,000 bytes).
 - No bytes follow the last file. Every field has one encoding, so `encode(decode(x)) == x`.
+
+The `.git`, `.cloudless-tmp` and collision rules were added to version 1 before any
+revision was shared, so they tightened the format without a new version byte: no revision
+that was valid under them before exists. The frozen vectors are unchanged. A `.git` path
+could otherwise plant a git configuration that runs a command, and the other paths could
+never be written on every supported file system.
 
 Each limit has its own error in `backend/src/revision/codec.rs`, so a publisher sees which
 one was reached. `backend/src/revision/tests.rs` freezes two literal vectors, built outside

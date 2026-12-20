@@ -13,6 +13,7 @@ pub mod policy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use cloudless_package_sdk::capabilities::blobs::{BlobDescriptor, BlobState};
@@ -26,7 +27,7 @@ use crate::revision::Projected;
 use crate::revision::projection::changes_scripts;
 use crate::secrets::{self, Finding};
 use crate::service::{self, lock, storage_error};
-use crate::sharing::join::{REVISION_CHANGED, read_blob};
+use crate::sharing::join::{REVISION_CHANGED, read_blob, revision_ignore};
 use crate::sharing::publish::{FOLDER_PROBLEM, PUBLICATION_PENDING};
 use crate::sharing::{Inner, blocking, descriptors, retain, revision_owner};
 use crate::store::{ApplyRow, SkillSetSummary, StoreError};
@@ -246,6 +247,26 @@ async fn drop_apply(inner: &Arc<Inner>, skill_set_id: &str) -> Result<(), Backen
     Ok(())
 }
 
+/// Whether an apply that cannot be assessed is truly over: the mapping is gone, or every
+/// record has been opened after a qualified replay and still the base or the latest revision
+/// is absent. A projection still being built is no reason to forget a confirmed overwrite or a
+/// stopped apply.
+async fn gone(inner: &Arc<Inner>, skill_set_id: &str) -> Result<bool, BackendError> {
+    let id = skill_set_id.to_owned();
+    let mapped = store_call(inner, move |store| {
+        Ok(store.base_revision(&id)?.is_some()
+            && store
+                .skill_set(&id)?
+                .is_some_and(|row| row.mapping.is_some()))
+    })
+    .await?;
+    Ok(!mapped || projection_complete(inner))
+}
+
+fn projection_complete(inner: &Inner) -> bool {
+    inner.qualified.load(Ordering::Acquire) && inner.opened.load(Ordering::Acquire)
+}
+
 async fn advance(inner: &Arc<Inner>, skill_set_id: &str) -> Result<bool, BackendError> {
     let id = skill_set_id.to_owned();
     let apply = store_call(inner, move |store| store.apply_of(&id)).await?;
@@ -258,7 +279,7 @@ async fn advance(inner: &Arc<Inner>, skill_set_id: &str) -> Result<bool, Backend
     let id = skill_set_id.to_owned();
     let assessment = blocking(move || assess(&worker, &id)).await?;
     let Some(assessment) = assessment else {
-        if apply.is_some() {
+        if apply.is_some() && gone(inner, skill_set_id).await? {
             drop_apply(inner, skill_set_id).await?;
         }
         return Ok(false);
@@ -348,13 +369,24 @@ async fn fetch(
             drop_apply(inner, &assessment.skill_set_id).await?;
             return Ok(false);
         };
+        // The target's own rules decide what it puts in the folder: a file it re-includes is
+        // written, one it newly ignores is left alone. The base is what the old rules tracked.
+        let rules = revision_ignore(inner, &target.revision, fresh.ignore.clone()).await?;
         executor::plan(
             &drift::of_revision(&fresh.base.revision, &fresh.ignore),
             &target.revision,
-            &fresh.ignore,
+            &rules,
         )
     } else {
-        apply.ops.clone().unwrap_or_default()
+        // The overwrite was planned with the rules of the copy the person confirmed; bring it to
+        // the target's rules now that its manifest is here.
+        let rules = revision_ignore(inner, &target.revision, assessment.ignore.clone()).await?;
+        executor::retarget(
+            &apply.ops.clone().unwrap_or_default(),
+            &target.revision,
+            &assessment.ignore,
+            &rules,
+        )
     };
     let id = assessment.skill_set_id.clone();
     let recorded = ops.clone();

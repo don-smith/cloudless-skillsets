@@ -5,8 +5,9 @@
 //! this Installation already holds. Confirming the review is the acknowledgement for the first
 //! download (ADR 0059). The download retains the revision's files with fetch, asks for them
 //! ahead of background work (`prefer_fetch`), waits until every one is present, reads each,
-//! checks its SHA-256 and size, and writes it atomically with its executable flag. Only then
-//! does the folder become a mapping, based on that revision.
+//! checks its SHA-256 and size, and writes it atomically with its executable flag. A path the
+//! revision's own `skillset.json` rules ignore (a `.git` folder always) is never written. Only
+//! then does the folder become a mapping, based on that revision.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,8 +20,8 @@ use serde_json::json;
 use super::{Inner, blocking, descriptors, retain, revision_owner};
 use crate::folder::codec::{WriteRefused, hex, sha256};
 use crate::folder::mapping::{self, Refusal};
-use crate::folder::{Mode, write_atomic};
-use crate::revision::Projected;
+use crate::folder::{Ignore, Mode, write_atomic};
+use crate::revision::{Projected, Revision};
 use crate::scripts::is_script;
 use crate::secrets::{self, Finding};
 use crate::service::{self, lock, refused, storage_error};
@@ -256,6 +257,39 @@ pub(crate) async fn read_blob(
     Ok(bytes)
 }
 
+/// The ignore rules a revision carries in its own `skillset.json`, read from its blob, which
+/// must be present. `fallback` when the revision has no manifest, or one that is too large or
+/// not valid. A `.git` file or folder is ignored either way.
+///
+/// # Errors
+///
+/// Returns the blob read's error, so a read that may succeed later is not taken for a missing
+/// manifest.
+pub(crate) async fn revision_ignore(
+    inner: &Arc<Inner>,
+    revision: &Revision,
+    fallback: Ignore,
+) -> Result<Ignore, BackendError> {
+    let Some(file) = revision
+        .files
+        .iter()
+        .find(|file| file.path == crate::manifest::MANIFEST)
+        .filter(|file| file.size <= crate::manifest::MAX_MANIFEST_BYTES)
+    else {
+        return Ok(fallback);
+    };
+    let blob = BlobDescriptor {
+        blob_id: hex(&file.blob_id),
+        sha256: hex(&file.sha256),
+        size: file.size,
+    };
+    let bytes = read_blob(inner, &blob).await?;
+    Ok(crate::manifest::parse(&bytes)
+        .ok()
+        .and_then(|manifest| Ignore::new(&manifest.ignore).ok())
+        .unwrap_or(fallback))
+}
+
 async fn update(
     inner: &Arc<Inner>,
     skill_set_id: &str,
@@ -359,7 +393,12 @@ async fn advance(inner: &Arc<Inner>, join: &JoinRow) -> Result<(), BackendError>
     }
     update(inner, &join.skill_set_id, "writing", present, None).await?;
     let root = PathBuf::from(&join.folder);
+    // The revision's own rules decide what the folder holds, as they will for every scan of it.
+    let ignore = revision_ignore(inner, &revision.revision, Ignore::defaults()).await?;
     for file in &revision.revision.files {
+        if ignore.is_ignored(&file.path, false) {
+            continue;
+        }
         let blob = BlobDescriptor {
             blob_id: hex(&file.blob_id),
             sha256: hex(&file.sha256),

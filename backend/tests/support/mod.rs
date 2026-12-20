@@ -42,6 +42,8 @@ pub struct Faults {
     pub append_error: Option<String>,
     /// Blobs report this state instead of `present` (until cleared).
     pub blob_state: Option<String>,
+    /// Opening a record waits for history access (until cleared).
+    pub open_waiting: bool,
 }
 
 /// The shared Workspace.
@@ -120,6 +122,12 @@ impl World {
     }
 
     fn open(&self, payload: &Value) -> Value {
+        if self.faults.lock().unwrap().open_waiting {
+            let count = payload["sealedRecords"].as_array().unwrap().len();
+            return json!({
+                "results": vec![json!({ "status": "waiting_for_history_access" }); count],
+            });
+        }
         let records = self.records.lock().unwrap();
         let results: Vec<Value> = payload["sealedRecords"]
             .as_array()

@@ -104,6 +104,30 @@ fn scan_applies_default_and_manifest_ignores_with_negation() {
     );
 }
 
+#[test]
+fn a_git_folder_stays_ignored_whatever_the_manifest_says() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    for folder in [".git", "sub/.GIT", "keep"] {
+        fs::create_dir_all(path.join(folder)).unwrap();
+    }
+    for file in [".git/config", "sub/.GIT/config", "keep/.git", "keep/b.txt"] {
+        fs::write(path.join(file), "x").unwrap();
+    }
+    for extra in [
+        &["!.git/"][..],
+        &["!.git", "!**/.git/**", "!/.git/config"][..],
+        &["!.GIT/", "!sub/.GIT/config"][..],
+    ] {
+        let scan = scan_all(path, extra);
+        assert_eq!(paths(&scan), ["keep/b.txt"], "{extra:?}");
+        let ignore = Ignore::new(extra).unwrap();
+        assert!(ignore.is_ignored(".git/config", false));
+        assert!(ignore.is_ignored("a/.Git/x", false));
+        assert!(ignore.is_ignored(".git", false));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn scan_reports_executable_flags() {

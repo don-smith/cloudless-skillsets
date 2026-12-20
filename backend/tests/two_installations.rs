@@ -738,6 +738,167 @@ async fn local_edits_hold_a_revision_until_overwritten() {
     b.harness.dispose().await.unwrap();
 }
 
+// ----- paths and ignore rules a revision carries (Phase 7) -----
+
+#[tokio::test]
+async fn a_revision_with_a_git_path_is_refused_and_nothing_is_written() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let (mut a, mut b, id, a_folder, b_folder) = shared_and_joined(dir.path(), &world).await;
+
+    // A publishes `.gid/config`; on its way to B the record says `.git/config` instead, a path
+    // of the same length and order, so only the path rule can refuse it.
+    std::fs::create_dir_all(a_folder.join(".gid")).unwrap();
+    std::fs::write(
+        a_folder.join(".gid/config"),
+        "[core]\n\tfsmonitor = touch planted\n",
+    )
+    .unwrap();
+    a.request(
+        "skillset.publish",
+        json!({ "skillSetId": id, "summary": "Planted" }),
+    )
+    .await
+    .unwrap();
+    a.until(&id, "the publish", idle).await;
+    {
+        let mut records = world.records.lock().unwrap();
+        let record = records.last_mut().unwrap();
+        let mut bytes = URL_SAFE_NO_PAD
+            .decode(record["canonical"].as_str().unwrap())
+            .unwrap();
+        let at = bytes
+            .windows(11)
+            .position(|window| window == b".gid/config")
+            .unwrap();
+        bytes[at + 3] = b't';
+        record["canonical"] = json!(URL_SAFE_NO_PAD.encode(&bytes));
+    }
+    let opened = b.log_calls("open");
+    b.sync(&world).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while b.log_calls("open") == opened {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "B never opened the record"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    let got = b.get(&id).await;
+    assert_eq!(got["sharing"]["latest"]["number"], 1, "{got:#}");
+    assert_eq!(got["sharing"]["incoming"], Value::Null);
+    assert_eq!(revisions(&mut b, &id).await.len(), 1);
+    assert!(!b_folder.join(".git").exists());
+    assert!(!b_folder.join(".gid").exists());
+
+    a.harness.dispose().await.unwrap();
+    b.harness.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_file_the_manifest_re_includes_is_applied_with_no_drift_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let (mut a, mut b, id, a_folder, b_folder) = shared_and_joined(dir.path(), &world).await;
+
+    // Revision 2 re-includes .env.example, which the defaults ignore, and adds it.
+    std::fs::write(
+        a_folder.join("skillset.json"),
+        r#"{"name":"Kit","ignore":["!.env.example"]}"#,
+    )
+    .unwrap();
+    std::fs::write(a_folder.join(".env.example"), "TOKEN=\n").unwrap();
+    publish(&mut a, &mut b, &world, &id, "Example settings", 2).await;
+
+    let applied = b.until(&id, "B to apply revision 2 by itself", on(2)).await;
+    assert_eq!(applied["sharing"]["edits"], 0, "{applied:#}");
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join(".env.example")).unwrap(),
+        "TOKEN=\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join(".env")).unwrap(),
+        "TOKEN=bens-own\n",
+        "a file the new rules still ignore is never touched"
+    );
+    assert_eq!(list(&mut b).await[0]["edited"], false);
+
+    // The next revision is not held: base, folder and rules agree.
+    std::fs::write(a_folder.join("README.md"), "# Kit\n\nThree.\n").unwrap();
+    publish(&mut a, &mut b, &world, &id, "Three", 3).await;
+    let applied = b.until(&id, "B to apply revision 3 by itself", on(3)).await;
+    assert_eq!(applied["sharing"]["edits"], 0);
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join("README.md")).unwrap(),
+        "# Kit\n\nThree.\n"
+    );
+
+    a.harness.dispose().await.unwrap();
+    b.harness.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_confirmed_overwrite_survives_a_restart_before_the_records_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let (mut a, mut b, id, a_folder, b_folder) = shared_and_joined(dir.path(), &world).await;
+
+    std::fs::write(b_folder.join("README.md"), "# Kit\n\nBen's.\n").unwrap();
+    std::fs::write(a_folder.join("README.md"), "# Kit\n\nAna's.\n").unwrap();
+    publish(&mut a, &mut b, &world, &id, "Ana's README", 2).await;
+    b.until(&id, "B to hold revision 2", |got| {
+        got["sharing"]["incoming"]["state"] == "held"
+    })
+    .await;
+
+    // The overwrite is confirmed while revision 2's files cannot be fetched.
+    world.faults.lock().unwrap().blob_state = Some("unavailable".to_owned());
+    let review = b
+        .request("skillset.review", json!({ "skillSetId": id }))
+        .await
+        .unwrap()["review"]
+        .clone();
+    b.request(
+        "skillset.apply.overwrite",
+        json!({ "skillSetId": id, "revisionId": review["revisionId"], "editsToken": review["editsToken"] }),
+    )
+    .await
+    .unwrap();
+    b.until(&id, "the overwrite to start", |got| {
+        got["sharing"]["incoming"]["state"] == "applying"
+    })
+    .await;
+
+    // B restarts, and its records cannot be opened for a while: the overwrite is kept.
+    b.harness.dispose().await.unwrap();
+    drop(b);
+    world.faults.lock().unwrap().open_waiting = true;
+    let mut b = Node::start(&world, BEN, &dir.path().join("b-data")).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    world.faults.lock().unwrap().open_waiting = false;
+    b.sync(&world).await;
+    b.until(&id, "the overwrite to carry on", |got| {
+        got["sharing"]["incoming"]["state"] == "applying"
+    })
+    .await;
+
+    world.faults.lock().unwrap().blob_state = None;
+    b.until(&id, "B to overwrite and apply revision 2", on(2))
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join("README.md")).unwrap(),
+        "# Kit\n\nAna's.\n"
+    );
+
+    a.harness.dispose().await.unwrap();
+    b.harness.dispose().await.unwrap();
+}
+
 // ----- split history (Phase 5) -----
 
 /// The revisions of a skill set as `node` lists them, newest first.

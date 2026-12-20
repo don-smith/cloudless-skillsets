@@ -100,6 +100,38 @@ pub fn plan(from: &BTreeMap<String, FileState>, target: &Revision, ignore: &Igno
     ops
 }
 
+/// A plan made under the rules `planned` brought to the rules `rules` of its target: ops on
+/// paths `rules` ignores are dropped, and a target file that `planned` ignored but `rules` does
+/// not is added, expecting no file there (a file there stops the apply rather than being
+/// overwritten unseen).
+#[must_use]
+pub fn retarget(ops: &[Op], target: &Revision, planned: &Ignore, rules: &Ignore) -> Vec<Op> {
+    let mut out: Vec<Op> = ops
+        .iter()
+        .filter(|op| !rules.is_ignored(&op.path, false))
+        .cloned()
+        .collect();
+    for file in &target.files {
+        if planned.is_ignored(&file.path, false)
+            && !rules.is_ignored(&file.path, false)
+            && !out.iter().any(|op| op.path == file.path)
+        {
+            out.push(Op {
+                path: file.path.clone(),
+                expected: None,
+                target: Some(Target {
+                    sha256: hex(&file.sha256),
+                    blob_id: hex(&file.blob_id),
+                    size: file.size,
+                    executable: file.executable,
+                }),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
 /// What a path holds now: nothing, or a regular file's hash and executable flag.
 fn current(root: &Path, rel: &str) -> Result<Option<FileState>, &'static str> {
     let (folder, name) = match resolve(root, Path::new(rel)) {
@@ -232,6 +264,42 @@ pub fn matches(root: &Path, ops: &[Op]) -> bool {
         .all(|op| current(root, &op.path).is_ok_and(|now| done(op, now.as_ref())))
 }
 
+/// The suffix of the name a changed file is kept under when it cannot go back to its own path.
+pub const CONFLICT_SUFFIX: &str = ".cloudless-conflict";
+
+/// Puts a changed file that was moved `aside` back at `path`, without replacing anything that
+/// appeared there meanwhile: by `link` (a hard link, then the aside name is removed), or, where
+/// links fail, by a rename when `path` is still free. When `path` is taken, the file is moved to
+/// `<path>.cloudless-conflict` (or `-2`, `-3`, …), a visible name a scan lists. A changed file is
+/// never left under the temporary-file suffix, which the next write removes. Returns where the
+/// file is now.
+pub(crate) fn put_back(
+    aside: &Path,
+    path: &Path,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Option<std::path::PathBuf> {
+    if link(aside, path).is_ok() {
+        let _ = fs::remove_file(aside);
+        return Some(path.to_path_buf());
+    }
+    let free = |candidate: &Path| matches!(fs::symlink_metadata(candidate), Err(error) if error.kind() == io::ErrorKind::NotFound);
+    if free(path) && fs::rename(aside, path).is_ok() {
+        return Some(path.to_path_buf());
+    }
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    for attempt in 1..=100_u32 {
+        let candidate = path.with_file_name(if attempt == 1 {
+            format!("{name}{CONFLICT_SUFFIX}")
+        } else {
+            format!("{name}{CONFLICT_SUFFIX}-{attempt}")
+        });
+        if free(&candidate) && fs::rename(aside, &candidate).is_ok() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// Deletes a file only if it still holds `expected`: the file is first moved aside, then hashed,
 /// and put back if it changed. Folders it leaves empty are removed, up to the root.
 fn remove_guarded(root: &Path, rel: &str, expected: Option<FileHash>) -> Result<(), &'static str> {
@@ -249,10 +317,7 @@ fn remove_guarded(root: &Path, rel: &str, expected: Option<FileHash>) -> Result<
     fs::rename(&path, &aside).map_err(|_| "folder_changed")?;
     let moved = File::open(&aside).and_then(sha256_reader);
     if !matches!(moved, Ok((hash, _)) if hash == expected) {
-        // Put it back without replacing anything that appeared meanwhile.
-        if fs::hard_link(&aside, &path).is_ok() {
-            let _ = fs::remove_file(&aside);
-        }
+        put_back(&aside, &path, |from, to| fs::hard_link(from, to));
         return Err("folder_changed");
     }
     fs::remove_file(&aside).map_err(|_| "write_failed")?;

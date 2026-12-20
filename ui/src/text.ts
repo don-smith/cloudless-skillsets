@@ -77,7 +77,7 @@ export function refusalText(error: unknown, fallback: string): string {
     case "skillsets.record_too_large":
       return "The list of files is too long for one revision (256 KiB). Use fewer files or shorter paths.";
     case "skillsets.path_invalid":
-      return `${path} cannot be shared: a path must be at most 255 bytes, with no backslash or control character.`;
+      return `${path} cannot be shared. A path must be at most 255 bytes, with no backslash or control character, no .git folder and no name ending in .cloudless-tmp. Two paths may not differ only in upper and lower case, and a file may not have the same name as a folder.`;
     case "skillsets.folder_changed":
       return "A file changed while Cloudless was copying it. Try again.";
     case "skillsets.folder_problem":
@@ -101,7 +101,7 @@ export function refusalText(error: unknown, fallback: string): string {
     case "skillsets.apply_pending":
       return "The latest revision is being applied already.";
     case "skillsets.no_failed_apply":
-      return "There is no stopped apply to dismiss.";
+      return "There is no stopped apply to try again.";
     case "skillsets.already_shared":
       return "This skill set is shared already. Publish a revision instead.";
     case "skillsets.not_shared":
@@ -122,6 +122,22 @@ export function refusalText(error: unknown, fallback: string): string {
       return "A newer revision arrived while you reviewed this one. Review again.";
     case "skillsets.join_required":
       return "This skill set is shared. Join it into an empty or new folder instead.";
+    case "skillsets.storage_failed":
+      return "Cloudless could not read or save this Package's data on this computer. Try again.";
+    case "skillsets.storage_unsupported":
+      return "This Package's data was saved by a newer version of the Package. Update the Package to use it.";
+    case "skillsets.not_mapped":
+      return "This skill set is not mapped to a folder on this computer. Map a folder first.";
+    case "skillsets.picker_failed":
+      return "The folder chooser did not open. Type the folder's path instead.";
+    case "skillsets.no_join":
+      return "This skill set is not being downloaded, so there is nothing to cancel.";
+    case "skillsets.no_publication":
+      return "Nothing is being shared or published for this skill set, so there is nothing to cancel.";
+    case "skillsets.content_mismatch":
+      return "A downloaded file did not match the revision. Cloudless keeps trying.";
+    case "skillsets.author_mismatch":
+      return "The revision was sent under a different key than this Installation's, so Cloudless stopped. Publish again.";
     default:
       break;
   }

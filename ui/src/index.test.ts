@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import type { IncomingReview, PackageContract, Preview, Review, Revision, Sharing, SkillSetDetail, SkillSetSummary, UiState } from "./contract.generated";
 import { mount } from "./index";
 import { renderMarkdown, safeLink } from "./markdown";
-import { splitText } from "./text";
+import { refusalText, splitText } from "./text";
 
 const LIST = "skillsets.list";
 const CHANGED = "skillsets.changed";
@@ -312,6 +312,32 @@ describe("Skill Sets page", () => {
     await unmount();
   });
 
+  it("says in Settings that unmapping or uninstalling leaves the files on disk", async () => {
+    const client = fakeClient({ list: () => ({ skillSets: [MYFLOW] }) });
+    const { unmount, openTab, panelText } = setup(client);
+    await settle();
+    openTab("Settings");
+    expect(panelText()).toContain("Unmapping this skill set, or uninstalling Skill Sets, leaves the files on disk.");
+    await unmount();
+  });
+
+  it("explains every refusal code the page can receive in plain English", () => {
+    for (const code of [
+      "storage_failed",
+      "storage_unsupported",
+      "not_mapped",
+      "picker_failed",
+      "no_join",
+      "no_publication",
+      "content_mismatch",
+      "author_mismatch",
+    ]) {
+      const text = refusalText(createPackageRequestError({ packageError: { code: `skillsets.${code}` } }), "FALLBACK");
+      expect(text, code).not.toBe("FALLBACK");
+      expect(text, code).not.toContain("skillsets.");
+    }
+  });
+
   it("unmaps after a confirmation that says the files stay, then offers to map a folder", async () => {
     let mapped = true;
     const client = fakeClient({
@@ -530,7 +556,7 @@ describe("Skill Sets page", () => {
     await settle();
 
     const message = root.querySelector<HTMLElement>('.messages [role="alert"]')!;
-    expect(message.textContent).toContain("skillsets.storage_failed");
+    expect(message.textContent).toContain("Cloudless could not read or save this Package's data on this computer. Try again.");
     const close = message.querySelector<HTMLButtonElement>(".message-close")!;
     expect(close.getAttribute("aria-label")).toBe("Close message");
     expect(close.textContent).toBe("");
@@ -638,7 +664,8 @@ describe("Sharing", () => {
     await settle();
 
     const note = root.querySelector<HTMLElement>(".message")!;
-    expect(note.textContent).toContain("Sharing isn't available yet. The Workspace creator created this Workspace.");
+    expect(note.textContent?.startsWith("Before anyone can share skill sets, the person who created this Workspace needs to install")).toBe(true);
+    expect(note.textContent).not.toContain("The Workspace creator created this Workspace.");
     expect(note.textContent).toContain("needs to install the Skill Sets Package once");
     expect(note.textContent).toContain("MyFlow stays private and keeps working for your agents.");
     expect(buttonNamed("Share…")).toBeUndefined();
@@ -1000,7 +1027,8 @@ describe("Incoming revisions", () => {
     const note = root.querySelector<HTMLElement>(".message")!;
     expect(note.textContent).toContain("Revision 3 from Ana wasn't applied. run.sh changed in /home/someone/myflow");
     expect(note.textContent).toContain("it never overwrites a change it hasn't seen.");
-    buttonNamed("Dismiss")!.click();
+    expect(buttonNamed("Dismiss")).toBeUndefined();
+    buttonNamed("Try again")!.click();
     await settle();
     expect(client.calls.some(({ operation }) => operation === "skillset.apply.dismiss")).toBe(true);
 

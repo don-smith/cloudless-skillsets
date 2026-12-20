@@ -482,6 +482,11 @@ export function mount(context: PackageMountContext): PackageUnmount {
     folderText.append(element("strong", "", "Folder"));
     if (selected.folder !== null) folderText.append(element("code", "setting-value", selected.folder));
     else folderText.append(element("span", "cloudless-help setting-help", unmappedText(selected.lastFolder)));
+    folderText.append(element(
+      "span",
+      "cloudless-help setting-help",
+      `Unmapping this skill set, or uninstalling ${context.package.displayName}, leaves the files on disk.`,
+    ));
     folderRow.append(folderText);
     if (selected.folder === null) {
       folderRow.append(button("Map a folder", () => openAdd(selected.id, selected.lastFolder ?? "")));
@@ -1004,7 +1009,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
       if (publication.waitingForCreator) {
         stateMessage(
           `creator:${publication.operationId}`,
-          `Sharing isn't available yet. The Workspace creator created this Workspace. Before anyone can share skill sets, the Workspace creator needs to install the ${context.package.displayName} Package once, so it can create the Workspace's key for skill set content. They don't need to be online afterwards. ${selected.name} stays private and keeps working for your agents. Cloudless shares it as soon as the key exists.`,
+          `Before anyone can share skill sets, the person who created this Workspace needs to install the ${context.package.displayName} Package once, so it can create the Workspace's key for skill set content. They don't need to be online afterwards. ${selected.name} stays private and keeps working for your agents. Cloudless shares it as soon as the key exists.`,
           "warning",
           actions,
         );
@@ -1090,7 +1095,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
             [
               showEdits,
               overwriteButton,
-              button("Dismiss", () => void dismissApply(selected.id)),
+              button("Try again", () => void dismissApply(selected.id)),
             ],
           );
           return;

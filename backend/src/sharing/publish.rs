@@ -24,8 +24,8 @@ use sha2::{Digest, Sha256};
 use super::{Inner, blocking, descriptors, operation_owner, retain};
 use crate::folder::codec::hex;
 use crate::revision::codec::{
-    CodecError, MAX_CANONICAL_BYTES, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, parse_hash,
-    parse_hex, valid_path,
+    CodecError, MAX_CANONICAL_BYTES, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, colliding_path,
+    parse_hash, parse_hex, valid_path,
 };
 use crate::revision::{PURPOSE, Revision, RevisionFile};
 use crate::service::{self, cancelled, lock, not_found, problem_codes, storage_error};
@@ -59,7 +59,8 @@ pub const FILE_TOO_LARGE: &str = "skillsets.file_too_large";
 pub const REVISION_TOO_LARGE: &str = "skillsets.revision_too_large";
 /// The record would be larger than the record log accepts. Details: `limit`.
 pub const RECORD_TOO_LARGE: &str = "skillsets.record_too_large";
-/// A path a revision cannot carry. Details: `path`.
+/// A path a revision cannot carry, or one that collides with another path (the same path in
+/// another case, or a file named like a folder). Details: `path`.
 pub const PATH_INVALID: &str = "skillsets.path_invalid";
 /// A file changed while it was being captured. Retryable.
 pub const FOLDER_CHANGED: &str = "skillsets.folder_changed";
@@ -129,6 +130,9 @@ fn check_limits(files: &[CapturedFile], name: &str, summary: &str) -> Result<(),
             ));
         }
         total += file.size;
+    }
+    if let Some(path) = colliding_path(files.iter().map(|file| file.path.as_str())) {
+        return Err(refuse(PATH_INVALID, json!({ "path": path })));
     }
     if total > MAX_TOTAL_BYTES {
         return Err(refuse(

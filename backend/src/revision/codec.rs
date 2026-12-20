@@ -4,6 +4,10 @@
 //! `decode` accepts exactly what `encode` writes, `encode(decode(x)) == x`, and the frozen test
 //! vectors in `tests.rs` fail when either side changes.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::folder::codec::TEMP_SUFFIX;
+
 /// The purpose every revision record is appended under.
 pub const PURPOSE: &str = "skillset.revision";
 /// The first bytes of every record.
@@ -92,8 +96,12 @@ pub enum CodecError {
     NoFiles,
     TooManyFiles,
     /// A path is empty, too long, absolute, or has an empty, `.` or `..` component, a backslash
-    /// or a control character.
+    /// or a control character, a component equal to `.git` in any case, or a last component
+    /// ending in the temporary-file suffix.
     PathInvalid,
+    /// Two paths name the same file on a case-insensitive file system, or one path is a folder
+    /// of another file (`a` and `a/b`).
+    PathsCollide,
     /// The paths are not strictly ascending by bytes: unsorted or duplicated.
     PathsNotSorted,
     /// A file's flags byte has a bit other than bit 0 set.
@@ -126,6 +134,7 @@ impl CodecError {
             Self::TooManyFiles => "too_many_files",
             Self::PathInvalid => "path_invalid",
             Self::PathsNotSorted => "paths_not_sorted",
+            Self::PathsCollide => "paths_collide",
             Self::FileFlagsInvalid => "file_flags_invalid",
             Self::FileTooLarge => "file_too_large",
             Self::TotalTooLarge => "total_too_large",
@@ -136,14 +145,43 @@ impl CodecError {
 }
 
 /// Whether `path` may name a file in a revision.
+///
+/// No component may be `.git` in any case: a revision never writes into a git folder, where a
+/// file such as `.git/config` could run a command. The last component may not end in the
+/// temporary-file suffix that writes use beside their target.
 #[must_use]
 pub fn valid_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= MAX_PATH_BYTES
         && !path.chars().any(|c| c == '\\' || c.is_control())
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && path.split('/').all(|part| {
+            !part.is_empty() && part != "." && part != ".." && !part.eq_ignore_ascii_case(".git")
+        })
+        && !path.ends_with(TEMP_SUFFIX)
+}
+
+/// The first path of `paths` that collides with an earlier one: the same path when case is
+/// ignored, or a file whose path is a folder of another (`a` and `a/b`, in either order and
+/// any case). Such paths cannot all be written on every supported file system.
+#[must_use]
+pub fn colliding_path<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let mut files = BTreeSet::new();
+    let mut folders = BTreeSet::new();
+    for path in paths {
+        let folded = path.to_lowercase();
+        for (end, _) in folded.match_indices('/') {
+            let folder = &folded[..end];
+            if files.contains(folder) {
+                return Some(path);
+            }
+            folders.insert(folder.to_owned());
+        }
+        if files.contains(&folded) || folders.contains(&folded) {
+            return Some(path);
+        }
+        files.insert(folded);
+    }
+    None
 }
 
 fn valid_text(text: &str, min: usize, max: usize) -> bool {
@@ -184,7 +222,7 @@ impl Revision {
             return Err(CodecError::TooManyFiles);
         }
         let mut total = 0_u64;
-        let mut blobs = std::collections::BTreeMap::new();
+        let mut blobs = BTreeMap::new();
         for (index, file) in self.files.iter().enumerate() {
             if !valid_path(&file.path) {
                 return Err(CodecError::PathInvalid);
@@ -205,6 +243,9 @@ impl Revision {
             {
                 return Err(CodecError::BlobConflict);
             }
+        }
+        if colliding_path(self.files.iter().map(|file| file.path.as_str())).is_some() {
+            return Err(CodecError::PathsCollide);
         }
         Ok(())
     }

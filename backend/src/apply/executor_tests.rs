@@ -6,8 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use super::drift::{self, FileState};
-use super::executor::{Op, check, execute, matches, plan};
-use crate::folder::codec::hex;
+use super::executor::{CONFLICT_SUFFIX, Op, check, execute, matches, plan, put_back, retarget};
+use crate::folder::codec::{TEMP_SUFFIX, hex, temp_name};
 use crate::folder::{Ignore, sha256};
 use crate::revision::{Revision, RevisionFile};
 
@@ -320,4 +320,69 @@ fn a_symlink_in_the_way_is_refused_and_not_followed() {
         fs::read_to_string(outside.path().join("victim")).unwrap(),
         "outside\n"
     );
+}
+
+#[test]
+fn a_changed_file_goes_back_by_rename_when_hard_links_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.md");
+    let aside = dir.path().join(temp_name("a.md"));
+    let no_links = |_: &Path, _: &Path| Err(std::io::Error::other("no hard links here"));
+
+    // The path is free: the file goes back where it was.
+    fs::write(&aside, "changed\n").unwrap();
+    assert_eq!(put_back(&aside, &path, no_links), Some(path.clone()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "changed\n");
+    assert!(!aside.exists());
+
+    // Something appeared at the path meanwhile: it stays, and the changed file is kept under a
+    // visible conflict name, never under the temporary suffix the next write removes.
+    fs::write(&aside, "changed again\n").unwrap();
+    let kept = put_back(&aside, &path, no_links).unwrap();
+    assert_eq!(kept, dir.path().join(format!("a.md{CONFLICT_SUFFIX}")));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "changed\n");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "changed again\n");
+    assert!(!aside.exists());
+    assert!(!kept.to_string_lossy().ends_with(TEMP_SUFFIX));
+
+    // A second conflict gets its own name.
+    fs::write(&aside, "third\n").unwrap();
+    let second = put_back(&aside, &path, no_links).unwrap();
+    assert_eq!(second, dir.path().join(format!("a.md{CONFLICT_SUFFIX}-2")));
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "changed again\n");
+
+    // With hard links, the file goes back by link.
+    fs::remove_file(&path).unwrap();
+    fs::write(&aside, "linked\n").unwrap();
+    assert_eq!(
+        put_back(&aside, &path, |from, to| fs::hard_link(from, to)),
+        Some(path.clone())
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "linked\n");
+    assert!(!aside.exists());
+}
+
+#[test]
+fn an_overwrite_plan_follows_the_targets_ignore_rules() {
+    let (target, _) = revision(&[
+        ("README.md", "new\n", false),
+        (".env.example", "KEY=\n", false),
+        ("dist/out.js", "out\n", false),
+    ]);
+    let old = Ignore::defaults();
+    // The target re-includes .env.example and newly ignores dist/.
+    let new = Ignore::new(&["!.env.example", "dist/"]).unwrap();
+    let mut local: BTreeMap<String, FileState> = BTreeMap::new();
+    local.insert("README.md".to_owned(), (sha256(b"old\n"), false));
+    local.insert("dist/stale.js".to_owned(), (sha256(b"stale\n"), false));
+    let ops = plan(&local, &target, &old);
+    assert!(ops.iter().any(|op| op.path == "dist/stale.js"));
+
+    let ops = retarget(&ops, &target, &old, &new);
+    let paths: Vec<&str> = ops.iter().map(|op| op.path.as_str()).collect();
+    assert_eq!(paths, [".env.example", "README.md"]);
+    assert_eq!(ops[0].expected, None);
+    assert!(ops[0].target.is_some());
+    // The same as planning with the target's rules from the start.
+    assert_eq!(ops, plan(&local, &target, &new));
 }

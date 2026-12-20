@@ -7,6 +7,10 @@
 //! (a leading `/` is dropped); one without matches a name at any depth. `\` makes the next
 //! character literal. The last matching pattern wins, and a path inside an ignored folder stays
 //! ignored, as in git.
+//!
+//! One rule cannot be undone: a file or folder named `.git`, in any case, is always ignored. A
+//! manifest pattern such as `!.git/` is accepted but has no effect on it, so no revision carries
+//! a git folder and nothing is ever written into one.
 
 /// The rules every skill set has (ADR 0059).
 pub const DEFAULT_IGNORES: [&str; 6] = [
@@ -17,6 +21,9 @@ pub const DEFAULT_IGNORES: [&str; 6] = [
     ".env",
     ".env.*",
 ];
+
+/// The name that is always ignored, in any case, and cannot be re-included.
+const GIT: &str = ".git";
 
 /// The most `ignore` patterns a manifest may hold.
 pub const MAX_PATTERNS: usize = 100;
@@ -57,7 +64,8 @@ pub struct Ignore {
 }
 
 impl Ignore {
-    /// The default rules followed by `extra`, which may re-include what a default ignores.
+    /// The default rules followed by `extra`, which may re-include what a default ignores,
+    /// except a `.git` file or folder: that stays ignored whatever `extra` says.
     ///
     /// # Errors
     ///
@@ -103,6 +111,9 @@ impl Ignore {
     #[must_use]
     pub fn matches(&self, rel: &str, is_folder: bool) -> bool {
         let name = rel.rsplit('/').next().unwrap_or(rel);
+        if name.eq_ignore_ascii_case(GIT) {
+            return true;
+        }
         let mut ignored = false;
         for pattern in &self.patterns {
             if pattern.folder_only && !is_folder {
@@ -267,6 +278,10 @@ mod tests {
             ("config/.env.production", false),
             (".git/config", false),
             ("node_modules/pkg/index.js", false),
+            // A `.git` file (a linked worktree's) is ignored too, and `.git` in any case.
+            (".git", false),
+            (".GIT/config", false),
+            ("a/.Git/x", false),
         ] {
             assert!(rules.is_ignored(path, folder), "{path}");
         }
@@ -278,8 +293,6 @@ mod tests {
             ("my.env", false),
             ("log.txt", false),
             ("README.md", false),
-            // `.git/` matches folders only.
-            (".git", false),
         ] {
             assert!(!rules.is_ignored(path, folder), "{path}");
         }
