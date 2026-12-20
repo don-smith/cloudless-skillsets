@@ -45,7 +45,7 @@ Package UI
 
 `ui-contract.json` defines the requests that may cross this path. Treat it as the shared boundary between the UI and Backend. Change the contract before implementing a new request on either side.
 
-Today the contract has `skillsets.list` (the skill sets this Installation knows), the `skillsets.changed` subscription (an empty event that tells the UI to list again), and `skillsets.ui_state.get` and `skillsets.ui_state.put` (the remembered panel layout). It has one Backend per target, one bundled ESM UI entrypoint, one UI contract and no UI assets. It targets `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`.
+Today the contract has `skillsets.list` (the skill sets this Installation knows), the `skillsets.changed` subscription (an empty event that tells the UI to list again), `skillsets.ui_state.get` and `skillsets.ui_state.put` (the remembered panel layout), and the private skill set operations: `skillset.preview` (check a folder and describe it, storing nothing), `skillset.create` (map a folder to a new private skill set, or to an unmapped one with `skillSetId`), `skillset.get` (rescan, then the README, skills and problems), `skillset.files` (the file index with script and possible-secret markers), `skillset.agent.set`, `skillset.unmap` (the files stay), and the `picker.choose` subscription (the native folder chooser; one event). It has one Backend per target, one bundled ESM UI entrypoint, one UI contract and no UI assets. It targets `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`.
 
 ## Project map
 
@@ -55,12 +55,21 @@ Today the contract has `skillsets.list` (the skill sets this Installation knows)
 | `ui-contract.json` | Contains closed JSON schemas for every UI request, response, subscription request, and event. |
 | `backend/src/lib.rs` | Builds the router: lifecycle, request and subscription handlers, and error codes. |
 | `backend/src/runtime.rs` | Holds the Package and contract identities the Host sent at run time. |
-| `backend/src/store/` | Opens the SQLite database in the Package Data Directory and migrates it. |
+| `backend/src/store/` | Opens the SQLite database in the Package Data Directory and migrates it; `skill_sets.rs` holds skill sets, mappings and the file index. |
+| `backend/src/folder/` | The folder seam: `scan` (every file, hidden included, links listed and not followed, unreadable paths reported, SHA-256, executable flag), `ignore` (defaults plus the gitignore subset), `codec` (`write_atomic` that refuses a changed file and keeps or sets the mode), `mapping` (the guards), `watch` (hints only). |
+| `backend/src/manifest/` | Validates `skillset.json`, requires `README.md`, and reads `SKILL.md` front matter into the skill index. |
+| `backend/src/secrets/` | The possible-secret patterns. A finding names a line and a label, never the value. |
+| `backend/src/scripts/` | The script classifier: executable, or an extension on the ADR 0059 list. |
+| `backend/src/service.rs` | What the UI operations do with folders and the store. Blocking; runs on the blocking pool. |
+| `backend/src/worker.rs` | The background rescans: every 30 seconds, and after watcher hints. |
+| `backend/src/picker.rs`, `backend/src/picker_helper.rs` | The native folder chooser: the Backend runs its own executable with `--skillsets-picker`, which opens the dialog before any async runtime starts. |
 | `backend/migrations/` | One SQL file per schema version. Never edit a migration that has shipped; add a new one. |
 | `backend/src/main.rs` | Starts the Backend through the vendored SDK. Keep it thin. |
 | `backend/tests/` | Exercises Backend behavior through the SDK test harness, with no protocol frames. |
 | `ui/src/index.ts` | Mounts the Package UI, with its SDK panel layout, and communicates through the supplied `PackageClient`. |
 | `ui/src/styles.ts` | Holds this Package's CSS, adopted into the mount and removed on unmount. |
+| `ui/src/markdown.ts` | Renders README Markdown with `markdown-it`, raw HTML off, links limited to http, https and relative. |
+| `ui/src/text.ts` | The sentences for refusals and problems. |
 | `ui/src/contract.generated.ts` | Generated request and response types. Regenerate it; never edit it. |
 | `ui/src/index.test.ts` | Exercises UI behavior with the UI SDK's fake Package client. |
 | `scripts/build-package.mjs`, `scripts/targets.mjs` | Build for this machine's native target only, and refuse any other. |

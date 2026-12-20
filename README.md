@@ -6,7 +6,29 @@ The Package identity is `team.cloudless.skillsets`. Before you ask an AI agent t
 
 ## Status
 
-This is the first version: an installable Package with an empty page. The page uses the agreed layout: skill sets in a list on the left, and the selected skill set on the right with a header, a message area and the README, Files, Revisions and Settings tabs. Creating, sharing, publishing and joining skill sets come in later versions.
+This version has private skill sets. You add a skill set from a folder on your computer, and the page shows its README, its files and its settings. The skill set stays private to you. Sharing, publishing and joining skill sets come in later versions.
+
+The page lists skill sets on the left. The selected skill set is on the right, with a status line, messages, and the README, Files, Revisions and Settings tabs:
+
+- **README** renders `README.md` and lists the skills under `skills/<name>/SKILL.md`.
+- **Files** lists every file that is not ignored. It marks scripts and possible secrets, and lists symbolic links (never followed) and paths that cannot be read.
+- **Settings** has the **In-app Agent can use this skill set** switch and **Unmap folder**. Unmapping never deletes a file.
+
+## Make a folder a skill set
+
+A skill set folder needs two files at the top:
+
+- `skillset.json`, with a `name` of 1 to 80 characters. It can also have a `description` and `ignore` patterns:
+
+  ```json
+  { "name": "MyFlow", "description": "A five-stage development lifecycle", "ignore": ["dist/", "*.tmp"] }
+  ```
+
+- `README.md`.
+
+The Package always ignores `.git/`, `node_modules/`, `.DS_Store`, `*.log`, `.env` and `.env.*`. The `ignore` patterns use a subset of gitignore: `*`, `**`, a trailing `/` for folders, and a leading `!` to include a path again.
+
+To add a skill set, select **+** in the Skill sets panel. Choose the folder with **Choose folder…**, or type its absolute path, then select **Preview**. The preview shows what the folder holds, or what is missing. A folder inside a git working tree needs a confirmation.
 
 ## Requirements
 
@@ -28,6 +50,8 @@ npm run build
 npm run check:reidentify
 ```
 
+On Linux, `npm run build` includes the GTK3 folder chooser, so it needs the GTK3 development files. Use `npm run build:headless` to build without it; you then type folder paths. The macOS build uses the system folder chooser.
+
 - `npm run validate` applies Package Admission's rules to the manifest and the UI contract.
 - `npm run lint` also fails if `backend/src` names the Package identity (`npm run check:identity`).
 - `npm test` runs the Backend, UI and script tests, and checks the vendored SDK, the exact dependency pins and the identity rule.
@@ -38,13 +62,15 @@ npm run check:reidentify
 
 1. Run `npm run build`.
 2. In Cloudless, add `dist/team.cloudless.skillsets/` as a Personal Package.
-3. Open **Skill Sets**. The page shows "No skill sets yet".
+3. Open **Skill Sets**. The page shows "No skill sets yet" until you add one.
 
 After a rebuild, select **Reload** on the Package page, or restart Cloudless.
 
 ## Where data is kept
 
-The Package keeps its own records in a SQLite database, `skillsets.sqlite3`, in the Package Data Directory that Cloudless gives it. The files of a skill set stay in the folder you chose. Removing the Package never deletes that folder.
+The Package keeps its own records in a SQLite database, `skillsets.sqlite3`, in the Package Data Directory that Cloudless gives it: the skill sets, their folders, the Agent switch, and an index of each folder's files (path, hash, size, executable flag and possible secrets). The files of a skill set stay in the folder you chose. Unmapping a skill set or removing the Package never deletes that folder.
+
+The Backend rescans a folder when the page opens or regains focus, every 30 seconds while the Package is active, and soon after the folder watcher reports a change.
 
 ## Authoring provenance
 

@@ -8,8 +8,9 @@ import uiContract from "../../ui-contract.json";
 import type { PackageValue } from "@cloudless/package-ui-sdk";
 import { describe, expect, it } from "vitest";
 
-import type { PackageContract, SkillSetSummary, UiState } from "./contract.generated";
+import type { PackageContract, Preview, SkillSetDetail, SkillSetSummary, UiState } from "./contract.generated";
 import { mount } from "./index";
+import { renderMarkdown, safeLink } from "./markdown";
 
 const LIST = "skillsets.list";
 const CHANGED = "skillsets.changed";
@@ -17,28 +18,98 @@ const UI_STATE_GET = "skillsets.ui_state.get";
 const UI_STATE_PUT = "skillsets.ui_state.put";
 
 type Requests = PackageContract["requests"];
-type ListResponse = Requests[typeof LIST]["response"];
-type ListHandler = (payload: PackageValue, signal?: AbortSignal) => ListResponse | Promise<ListResponse>;
+type Handler = (payload: PackageValue, signal?: AbortSignal) => PackageValue | Promise<PackageValue>;
+type FilesResponse = Requests["skillset.files"]["response"];
 
-const MYFLOW: SkillSetSummary = { id: "0123456789abcdef0123456789abcdef", name: "MyFlow", folder: "/home/someone/myflow" };
-const DESIGN: SkillSetSummary = { id: "fedcba9876543210fedcba9876543210", name: "Design kit", folder: null };
+const MYFLOW: SkillSetSummary = {
+  id: "0123456789abcdef0123456789abcdef",
+  name: "MyFlow",
+  folder: "/home/someone/myflow",
+  agentEnabled: true,
+  problem: null,
+};
+const DESIGN: SkillSetSummary = {
+  id: "fedcba9876543210fedcba9876543210",
+  name: "Design kit",
+  folder: null,
+  agentEnabled: false,
+  problem: null,
+};
+
+function detailOf(summary: SkillSetSummary, overrides: Partial<SkillSetDetail> = {}): SkillSetDetail {
+  return {
+    id: summary.id,
+    name: summary.name,
+    description: null,
+    folder: summary.folder,
+    lastFolder: summary.folder ?? "/home/someone/design",
+    agentEnabled: summary.agentEnabled,
+    problem: summary.problem,
+    manifestProblems: [],
+    readme: summary.folder === null ? null : { markdown: "# MyFlow\n\nFive **stages**.", truncated: false },
+    skills: [],
+    ...overrides,
+  };
+}
+
+const FILES: FilesResponse = {
+  files: [
+    { path: "README.md", size: 120, executable: false, script: false, secrets: [] },
+    { path: "install", size: 30, executable: true, script: true, secrets: [] },
+    { path: "notes.md", size: 50, executable: false, script: false, secrets: [{ line: 3, label: "GitHub token" }] },
+    { path: "skills/plan/scripts/cli.mjs", size: 2048, executable: false, script: true, secrets: [] },
+  ],
+  symlinks: ["linked"],
+  unreadable: [],
+  ignored: 2,
+  defaultIgnores: [".git/", "node_modules/", ".DS_Store", "*.log", ".env", ".env.*"],
+  manifestIgnores: ["*.tmp"],
+  truncated: false,
+};
+
+const READY: Preview = {
+  folder: "/home/someone/kit",
+  name: "Kit",
+  description: null,
+  ready: true,
+  problems: [],
+  gitRoot: null,
+  files: 3,
+  scripts: 1,
+  possibleSecrets: 0,
+  bytes: 300,
+  skills: 1,
+  truncated: false,
+};
 
 function fakeClient(overrides: {
-  list?: ListHandler;
+  list?: Handler;
   remembered?: UiState | null;
   saved?: UiState[];
+  requests?: Readonly<Record<string, Handler>>;
+  picker?: (payload: PackageValue) => void | Promise<void>;
 } = {}) {
+  const defaults: Record<string, Handler> = {
+    "skillset.get": (payload) => {
+      const id = (payload as { skillSetId: string }).skillSetId;
+      const summary = [MYFLOW, DESIGN].find((skillSet) => skillSet.id === id) ?? MYFLOW;
+      return { skillSet: detailOf(summary) };
+    },
+    "skillset.files": () => FILES,
+  };
   return createFakePackageClient({
     contract: uiContract,
     requests: {
+      ...defaults,
       [LIST]: overrides.list ?? (() => ({ skillSets: [] })),
       [UI_STATE_GET]: () => ({ state: overrides.remembered ?? null }),
       [UI_STATE_PUT]: (payload: PackageValue) => {
         overrides.saved?.push((payload as Requests[typeof UI_STATE_PUT]["request"]).state);
         return {};
       },
+      ...overrides.requests,
     },
-    subscriptions: { [CHANGED]: () => undefined },
+    subscriptions: { [CHANGED]: () => undefined, "picker.choose": overrides.picker ?? (() => undefined) },
   });
 }
 
@@ -49,14 +120,22 @@ function setup(client: ReturnType<typeof fakeClient>) {
   const panel = () => root.querySelector<HTMLElement>('.cloudless-panel-side[data-panel-id="skill-sets"]')!;
   const main = () => root.querySelector<HTMLElement>(".skill-set-main")!;
   const visible = (selector: string) => {
-    const element = root.querySelector<HTMLElement>(selector);
-    return element !== null && !element.hidden;
+    const node = root.querySelector<HTMLElement>(selector);
+    return node !== null && !node.hidden;
   };
-  return { root, unmount, panel, main, visible, sheetsBefore };
+  const buttonNamed = (name: string) =>
+    [...root.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent === name);
+  const openTab = (name: string) => [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    .find((node) => node.textContent?.startsWith(name))!
+    .click();
+  const panelText = () => root.querySelector('[role="tabpanel"]')?.textContent ?? "";
+  return { root, unmount, panel, main, visible, sheetsBefore, buttonNamed, openTab, panelText };
 }
 
 async function settle(): Promise<void> {
-  for (let index = 0; index < 10; index += 1) await Promise.resolve();
+  for (let index = 0; index < 20; index += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let index = 0; index < 20; index += 1) await Promise.resolve();
 }
 
 describe("Skill Sets page", () => {
@@ -65,6 +144,7 @@ describe("Skill Sets page", () => {
     const { root, unmount, panel, main, visible, sheetsBefore } = setup(client);
 
     expect(panel().querySelector("h2")?.textContent).toBe("Skill sets");
+    expect(panel().querySelector('button[aria-label="Add skill set"]')).not.toBeNull();
     expect(main().classList.contains("cloudless-panels__main")).toBe(true);
     expect(main().querySelector("h1")?.textContent).toBe("Skill Sets");
     expect(main().querySelector(".skill-set-status")?.textContent).toBe("Loading…");
@@ -81,30 +161,294 @@ describe("Skill Sets page", () => {
     await unmount();
   });
 
-  it("lists skill sets, selects the first, and shows its header and the four tabs", async () => {
+  it("lists skill sets with badges, selects the first, and shows its status line and tabs", async () => {
     const client = fakeClient({ list: () => ({ skillSets: [MYFLOW, DESIGN] }) });
-    const { root, unmount, main, visible } = setup(client);
+    const { root, unmount, main, visible, panelText } = setup(client);
     await settle();
 
     const rows = [...root.querySelectorAll<HTMLButtonElement>(".list-row")];
     expect(rows.map((row) => row.querySelector(".list-title")?.textContent)).toEqual(["MyFlow", "Design kit"]);
+    expect(rows.map((row) => row.querySelector(".badges")?.textContent)).toEqual(["Private", "No folder"]);
+    expect(rows[0]!.querySelector(".list-meta")?.textContent).toBe("Private · Agent");
     expect(rows[0]!.getAttribute("aria-current")).toBe("true");
     expect(main().querySelector("h1")?.textContent).toBe("MyFlow");
-    expect(main().querySelector(".skill-set-status")?.textContent).toBe("/home/someone/myflow");
+    expect(main().querySelector(".skill-set-status")?.textContent).toBe("Private · only you · /home/someone/myflow");
     expect(visible(".empty-state")).toBe(false);
 
     const tabs = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["README", "Files", "Revisions", "Settings"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["README", "Files (4)", "Revisions", "Settings"]);
     expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(client.calls.filter(({ operation }) => operation === "skillset.get")).toEqual([
+      { operation: "skillset.get", payload: { skillSetId: MYFLOW.id } },
+    ]);
 
     tabs[2]!.click();
-    expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
-    expect(root.querySelector('[role="tabpanel"]')?.textContent).toContain("revisions");
+    expect(panelText()).toContain("Not shared yet");
 
     rows[1]!.click();
+    await settle();
     expect(main().querySelector("h1")?.textContent).toBe("Design kit");
-    expect(main().querySelector(".skill-set-status")?.textContent).toBe("Not mapped to a folder on this computer");
+    expect(main().querySelector(".skill-set-status")?.textContent).toBe("Private · only you · not mapped to a folder");
 
+    await unmount();
+  });
+
+  it("renders the README as Markdown with raw HTML escaped and unsafe links dropped", async () => {
+    const markdown = [
+      "# MyFlow",
+      "",
+      "<script>alert(1)</script> <b>bold</b>",
+      "",
+      "[safe](https://example.com) [relative](docs/guide.md) [bad](javascript:alert(1)) [data](data:text/html,x)",
+      "",
+      "![diagram](diagram.png)",
+    ].join("\n");
+    const client = fakeClient({
+      list: () => ({ skillSets: [MYFLOW] }),
+      requests: {
+        "skillset.get": () => ({
+          skillSet: detailOf(MYFLOW, {
+            readme: { markdown, truncated: false },
+            skills: [{ name: "plan", description: "Produce the plan.", path: "skills/plan", problem: null }],
+          }),
+        }),
+      },
+    });
+    const { root, unmount } = setup(client);
+    await settle();
+
+    const readme = root.querySelector<HTMLElement>(".readme")!;
+    expect(readme.querySelector("h1")?.textContent).toBe("MyFlow");
+    expect(readme.querySelector("script")).toBeNull();
+    expect(readme.querySelector("b")).toBeNull();
+    expect(readme.textContent).toContain("<script>alert(1)</script>");
+    const links = [...readme.querySelectorAll("a")].map((link) => link.getAttribute("href"));
+    expect(links).toEqual(["https://example.com", "docs/guide.md"]);
+    expect(readme.querySelector("a")?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(readme.querySelector("img")).toBeNull();
+    expect(readme.querySelector(".md-image")?.textContent).toBe("diagram");
+    expect(root.querySelector(".skills")?.textContent).toContain("Produce the plan.");
+
+    await unmount();
+  });
+
+  it("marks scripts and possible secrets in the Files tab, with counts and the default ignores", async () => {
+    const client = fakeClient({ list: () => ({ skillSets: [MYFLOW] }) });
+    const { root, unmount, openTab } = setup(client);
+    await settle();
+    openTab("Files");
+
+    const row = (path: string) => root.querySelector<HTMLElement>(`tr[data-path="${path}"]`)!;
+    expect(row("install").querySelector(".tag--script")?.textContent).toBe("script");
+    expect(row("skills/plan/scripts/cli.mjs").querySelector(".tag--script")).not.toBeNull();
+    expect(row("README.md").querySelector(".tag")).toBeNull();
+    const secret = row("notes.md").querySelector<HTMLElement>(".tag--secret")!;
+    expect(secret.textContent).toBe("possible secret");
+    expect(secret.title).toBe("Line 3: GitHub token");
+    expect(row("skills/plan/scripts/cli.mjs").querySelector(".size")?.textContent).toBe("2.0 KB");
+
+    const foot = root.querySelector(".foot")!.textContent ?? "";
+    expect(foot).toContain("4 files · 2 scripts · 1 possible secret");
+    expect(foot).toContain("ignored by default: .git/ node_modules/ .DS_Store *.log .env .env.*");
+    expect(foot).toContain("also ignored by skillset.json: *.tmp");
+    expect(root.querySelector('[role="tabpanel"]')?.textContent).toContain("Symbolic links, listed and not followed: linked");
+
+    await unmount();
+  });
+
+  it("turns the Agent switch off through the Backend", async () => {
+    const client = fakeClient({ list: () => ({ skillSets: [MYFLOW] }), requests: { "skillset.agent.set": () => ({}) } });
+    const { root, unmount, openTab, panelText } = setup(client);
+    await settle();
+    openTab("Settings");
+    expect(panelText()).toContain("In-app Agent can use this skill set");
+    expect(panelText()).toContain("External agents read the folder directly.");
+
+    const checkbox = root.querySelector<HTMLInputElement>('.switch-row input[type="checkbox"]')!;
+    expect(checkbox.checked).toBe(true);
+    checkbox.checked = false;
+    checkbox.dispatchEvent(new Event("change"));
+    await settle();
+
+    expect(client.calls.find(({ operation }) => operation === "skillset.agent.set")?.payload).toEqual({
+      skillSetId: MYFLOW.id,
+      enabled: false,
+    });
+    await unmount();
+  });
+
+  it("unmaps after a confirmation that says the files stay, then offers to map a folder", async () => {
+    let mapped = true;
+    const client = fakeClient({
+      list: () => ({ skillSets: [mapped ? MYFLOW : { ...MYFLOW, folder: null }] }),
+      requests: {
+        "skillset.get": () => ({
+          skillSet: detailOf(MYFLOW, mapped ? {} : { folder: null, lastFolder: MYFLOW.folder, readme: null }),
+        }),
+        "skillset.unmap": () => {
+          mapped = false;
+          return { folder: MYFLOW.folder! };
+        },
+      },
+    });
+    const { root, unmount, openTab, buttonNamed, panelText } = setup(client);
+    await settle();
+    openTab("Settings");
+
+    buttonNamed("Unmap folder")!.click();
+    expect(panelText()).toContain("The files stay in /home/someone/myflow.");
+    expect(client.calls.some(({ operation }) => operation === "skillset.unmap")).toBe(false);
+    buttonNamed("Unmap")!.click();
+    await settle();
+
+    const notice = root.querySelector<HTMLElement>(".messages .message--info")!;
+    expect(notice.textContent).toContain("Not mapped to a folder. The files are still in /home/someone/myflow.");
+    expect(notice.querySelector(".message-close svg")).not.toBeNull();
+    expect([...notice.querySelectorAll("button")].map((node) => node.textContent)).toContain("Map a folder");
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("No folder");
+
+    // Map a folder opens the form with the last folder filled in.
+    [...notice.querySelectorAll("button")].find((node) => node.textContent === "Map a folder")!.click();
+    expect(root.querySelector<HTMLInputElement>(".add-panel input.cloudless-input")?.value).toBe("/home/someone/myflow");
+
+    await unmount();
+  });
+
+  it("adds a skill set from a typed path after a preview, confirming a git working tree", async () => {
+    let created = false;
+    const client = fakeClient({
+      list: () => ({ skillSets: created ? [MYFLOW] : [] }),
+      requests: {
+        "skillset.preview": () => ({ preview: { ...READY, gitRoot: "/home/someone" } }),
+        "skillset.create": () => {
+          created = true;
+          return { skillSetId: MYFLOW.id };
+        },
+      },
+    });
+    const { root, unmount, buttonNamed, visible } = setup(client);
+    await settle();
+
+    root.querySelector<HTMLButtonElement>('button[aria-label="Add skill set"]')!.click();
+    expect(visible(".add-panel")).toBe(true);
+    const input = root.querySelector<HTMLInputElement>(".add-panel input.cloudless-input")!;
+    input.value = "/home/someone/kit";
+    input.dispatchEvent(new Event("input"));
+    buttonNamed("Preview")!.click();
+    await settle();
+
+    expect(root.querySelector(".preview")?.textContent).toContain("3 files · 1 script · 1 skill");
+    expect(buttonNamed("Add skill set")!.disabled).toBe(true);
+    const git = root.querySelector<HTMLInputElement>(".git-warning input")!;
+    git.checked = true;
+    git.dispatchEvent(new Event("change"));
+    expect(buttonNamed("Add skill set")!.disabled).toBe(false);
+    buttonNamed("Add skill set")!.click();
+    await settle();
+
+    expect(client.calls.find(({ operation }) => operation === "skillset.create")?.payload).toEqual({
+      path: "/home/someone/kit",
+      confirmGit: true,
+    });
+    expect(visible(".add-panel")).toBe(false);
+    expect(root.querySelector(".skill-set-main h1")?.textContent).toBe("MyFlow");
+    await unmount();
+  });
+
+  it("explains what a folder is missing and keeps Add disabled", async () => {
+    const client = fakeClient({
+      requests: {
+        "skillset.preview": () => ({
+          preview: { ...READY, name: null, ready: false, problems: ["manifest_missing", "readme_missing"] },
+        }),
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    buttonNamed("Add a skill set")!.click();
+    const input = root.querySelector<HTMLInputElement>(".add-panel input.cloudless-input")!;
+    input.value = "/home/someone/empty";
+    input.dispatchEvent(new Event("input"));
+    buttonNamed("Preview")!.click();
+    await settle();
+
+    const problems = root.querySelector(".preview-problems")!.textContent ?? "";
+    expect(problems).toContain("There is no skillset.json at the top of the folder.");
+    expect(problems).toContain("There is no README.md at the top of the folder.");
+    expect(buttonNamed("Add skill set")!.disabled).toBe(true);
+    await unmount();
+  });
+
+  it("explains a refused folder", async () => {
+    const client = fakeClient({
+      requests: {
+        "skillset.preview": () => {
+          throw createPackageRequestError({
+            packageError: { code: "skillsets.mapping_refused", details: { reason: "overlapping_mapping" } },
+          });
+        },
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    buttonNamed("Add a skill set")!.click();
+    const input = root.querySelector<HTMLInputElement>(".add-panel input.cloudless-input")!;
+    input.value = "/home/someone/mapped";
+    input.dispatchEvent(new Event("input"));
+    buttonNamed("Preview")!.click();
+    await settle();
+    expect(root.querySelector(".add-error")?.textContent).toBe(
+      "This folder is mapped already, or it contains or is inside a mapped folder.",
+    );
+    await unmount();
+  });
+
+  it("previews the folder the native chooser selected, and explains a build without one", async () => {
+    let refuse = false;
+    const client = fakeClient({
+      requests: { "skillset.preview": () => ({ preview: READY }) },
+      picker: () => {
+        if (refuse) {
+          throw createPackageRequestError({ packageError: { code: "skillsets.picker_unavailable" } });
+        }
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    buttonNamed("Add a skill set")!.click();
+    buttonNamed("Choose folder…")!.click();
+    await settle();
+    await client.emit("picker.choose", { outcome: "selected", path: "/home/someone/kit" });
+    await settle();
+    expect(client.calls.find(({ operation }) => operation === "skillset.preview")?.payload).toEqual({
+      path: "/home/someone/kit",
+    });
+    expect(root.querySelector(".preview-name")?.textContent).toBe("Kit");
+
+    refuse = true;
+    buttonNamed("Choose folder…")!.click();
+    await settle();
+    expect(root.querySelector(".add-error")?.textContent).toBe(
+      "This build has no folder chooser. Type the folder's path instead.",
+    );
+    await unmount();
+  });
+
+  it("shows a folder problem as a message that closes with an X", async () => {
+    const broken: SkillSetSummary = { ...MYFLOW, problem: "manifest_invalid" };
+    const client = fakeClient({
+      list: () => ({ skillSets: [broken] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(broken, { manifestProblems: ["name_missing"] }) }),
+      },
+    });
+    const { root, unmount } = setup(client);
+    await settle();
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("Needs attention");
+    const warning = root.querySelector<HTMLElement>(".message--warning")!;
+    expect(warning.textContent).toContain("skillset.json needs a \"name\".");
+    warning.querySelector<HTMLButtonElement>(".message-close")!.click();
+    expect(root.querySelector(".message--warning")).toBeNull();
     await unmount();
   });
 
@@ -125,6 +469,21 @@ describe("Skill Sets page", () => {
     await unmount();
   });
 
+  it("rescans the selected skill set when the page regains focus", async () => {
+    const client = fakeClient({ list: () => ({ skillSets: [MYFLOW] }) });
+    const { unmount } = setup(client);
+    await settle();
+    const gets = () => client.calls.filter(({ operation }) => operation === "skillset.get").length;
+    expect(gets()).toBe(1);
+    window.dispatchEvent(new Event("focus"));
+    await settle();
+    expect(gets()).toBe(2);
+    await unmount();
+    window.dispatchEvent(new Event("focus"));
+    await settle();
+    expect(gets()).toBe(2);
+  });
+
   it("shows a failure as a message that closes with an X", async () => {
     const client = fakeClient({
       list: () => {
@@ -142,7 +501,7 @@ describe("Skill Sets page", () => {
     expect(close.querySelector("svg")).not.toBeNull();
 
     close.click();
-    expect(root.querySelector(".messages")?.childElementCount).toBe(0);
+    expect(root.querySelector(".messages .message")).toBeNull();
 
     await unmount();
   });
@@ -187,5 +546,23 @@ describe("Skill Sets page", () => {
     expect(observed?.aborted).toBe(true);
     expect(root.childElementCount).toBe(0);
     expect(root.adoptedStyleSheets).toHaveLength(sheetsBefore);
+  });
+});
+
+describe("Markdown rendering", () => {
+  it("keeps only http, https and relative links", () => {
+    for (const url of ["https://example.com", "http://example.com/x", "docs/a.md", "#section", "../up.md", "/abs/path"]) {
+      expect(safeLink(url), url).toBe(true);
+    }
+    for (const url of ["javascript:alert(1)", "JAVASCRIPT:x", "data:text/html,x", "vbscript:x", "file:///etc/passwd", "mailto:a@b.c", "//evil.example/x"]) {
+      expect(safeLink(url), url).toBe(false);
+    }
+  });
+
+  it("never passes raw HTML through", () => {
+    const html = renderMarkdown('<img src=x onerror="alert(1)">\n\n<a href="javascript:x">x</a>');
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<a ");
+    expect(html).toContain("&lt;img");
   });
 });
