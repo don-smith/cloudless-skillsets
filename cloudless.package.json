@@ -27,6 +27,7 @@
     "assets": [],
     "contract": { "path": "ui/contract.json", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }
   },
+  "portContract": { "path": "ports.json", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
   "capabilities": [
     { "identity": "cloudless.workspace-context", "major": 1, "minMinor": 0, "maxMinor": 0 },
     { "identity": "cloudless.principals", "major": 1, "minMinor": 1, "maxMinor": 1 },

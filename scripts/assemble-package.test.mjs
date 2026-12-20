@@ -127,6 +127,27 @@ for (const target of [MAC, LINUX]) {
   });
 }
 
+test("copies a declared Port Contract and fills in its digest", async () => {
+  const root = await fixtureRoot();
+  try {
+    const manifestFile = join(root, "cloudless.package.json");
+    const source = JSON.parse(await readFile(manifestFile, "utf8"));
+    source.portContract = { path: "ports.json", sha256: zeroDigest };
+    await writeFile(manifestFile, JSON.stringify(source));
+    const ports = Buffer.from('{"schemaVersion":1,"$defs":{},"contracts":[]}\n');
+    await writeFile(join(root, "ports.json"), ports);
+    await writeFile(builtBackend(root, LINUX), "#!/bin/sh\n");
+    const output = await assemblePackage({ projectRoot: root, env: withoutCargoTarget(), target: LINUX, native: LINUX });
+    const manifest = JSON.parse(await readFile(join(output, "cloudless.package.json")));
+    assert.deepEqual(await readFile(join(output, "ports.json")), ports);
+    assert.equal(manifest.portContract.path, "ports.json");
+    assert.equal(manifest.portContract.sha256, digest(ports));
+    assert.equal((await stat(join(output, "ports.json"))).mode & 0o777, 0o600);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("reads the targeted Backend from a custom CARGO_TARGET_DIR", async () => {
   const root = await fixtureRoot();
   const targetDirectory = await mkdtemp(join(tmpdir(), "cloudless-assembler-target-"));

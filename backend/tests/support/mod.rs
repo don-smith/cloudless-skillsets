@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use cloudless_generated_package_backend::router;
+use cloudless_generated_package_backend::backend;
 use cloudless_package_sdk::BackendError;
 use cloudless_package_sdk::testing::{Harness, HarnessBuilder, ScriptedCapability};
 use serde_json::{Value, json};
@@ -267,7 +267,7 @@ impl Node {
         let w = world.clone();
         let principals =
             ScriptedCapability::new().calls(move |method, payload| w.principals(method, &payload));
-        let mut harness = HarnessBuilder::new(router().into_backend())
+        let mut harness = HarnessBuilder::new(backend())
             .package_identity(IDENTITY)
             .process_minor(1)
             .data_directory(data)

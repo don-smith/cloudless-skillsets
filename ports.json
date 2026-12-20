@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "$defs": {
+    "skillSetId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "revisionId": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "key": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "operationId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "skillName": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "description": { "anyOf": [{ "type": "string", "maxLength": 2000 }, { "type": "null" }] },
+    "path": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "skillPath": { "type": "string", "minLength": 8, "maxLength": 255, "pattern": "^skills/[^/]+$" },
+    "folder": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "problem": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 64 }, { "type": "null" }] },
+    "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "offset": { "type": "integer", "minimum": 0, "maximum": 16777216 },
+    "time": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+    "publishSummary": { "type": "string", "minLength": 1, "maxLength": 280 },
+    "state": { "type": "string", "enum": ["in_step", "edited", "held", "waiting_for_acknowledgement", "applying", "apply_failed", "split", "unmapped", "joining"] },
+    "skillSet": { "type": "object", "additionalProperties": false, "required": ["skillSetId", "name", "sharing", "latestRevision", "state", "split", "edited", "agentEnabled", "problem"], "properties": {
+      "skillSetId": { "$ref": "#/$defs/skillSetId" },
+      "name": { "$ref": "#/$defs/name" },
+      "sharing": { "type": "string", "enum": ["private", "shared"] },
+      "latestRevision": { "anyOf": [{ "$ref": "#/$defs/count" }, { "type": "null" }] },
+      "state": { "$ref": "#/$defs/state" },
+      "split": { "type": "boolean" },
+      "edited": { "type": "boolean" },
+      "agentEnabled": { "type": "boolean" },
+      "problem": { "$ref": "#/$defs/problem" },
+      "folder": { "$ref": "#/$defs/folder" }
+    } },
+    "skill": { "type": "object", "additionalProperties": false, "required": ["skillSetId", "skillSetName", "name", "description", "path", "problem"], "properties": {
+      "skillSetId": { "$ref": "#/$defs/skillSetId" },
+      "skillSetName": { "$ref": "#/$defs/name" },
+      "name": { "$ref": "#/$defs/skillName" },
+      "description": { "$ref": "#/$defs/description" },
+      "path": { "$ref": "#/$defs/skillPath" },
+      "problem": { "$ref": "#/$defs/problem" }
+    } },
+    "file": { "type": "object", "additionalProperties": false, "required": ["path", "size", "executable", "script"], "properties": {
+      "path": { "$ref": "#/$defs/path" },
+      "size": { "$ref": "#/$defs/count" },
+      "executable": { "type": "boolean" },
+      "script": { "type": "boolean" }
+    } },
+    "revision": { "type": "object", "additionalProperties": false, "required": ["revisionId", "number", "parentId", "publisher", "publisherKey", "sentAt", "summary", "changesScripts", "fileCount", "latest", "tip", "base", "branch"], "properties": {
+      "revisionId": { "$ref": "#/$defs/revisionId" },
+      "number": { "$ref": "#/$defs/count" },
+      "parentId": { "anyOf": [{ "$ref": "#/$defs/revisionId" }, { "type": "null" }] },
+      "publisher": { "type": "string", "minLength": 1, "maxLength": 256 },
+      "publisherKey": { "$ref": "#/$defs/key" },
+      "sentAt": { "$ref": "#/$defs/time" },
+      "summary": { "type": "string", "maxLength": 280 },
+      "changesScripts": { "type": "boolean" },
+      "fileCount": { "$ref": "#/$defs/count" },
+      "latest": { "type": "boolean" },
+      "tip": { "type": "boolean" },
+      "base": { "type": "boolean" },
+      "branch": { "anyOf": [{ "type": "string", "enum": ["other", "merged", "side"] }, { "type": "null" }] }
+    } }
+  },
+  "contracts": [{
+    "identity": "team.cloudless.skillsets", "major": 1, "minor": 0,
+    "description": "Skill sets: folders of agent skills, scripts and assets, private or shared with the Workspace. Agents find a skill, read its SKILL.md and files, and list revisions. The local Person can also publish a revision.",
+    "ports": [
+      { "name": "runtime.guide", "kind": "query", "description": "Read the Skill Sets guide: what skill sets are, how to find and read a skill, what to do when several skill sets have a skill with the same name, and the limits.",
+        "request": { "type": "object", "additionalProperties": false },
+        "response": { "type": "object", "additionalProperties": false, "required": ["markdown"], "properties": {
+          "markdown": { "type": "string", "maxLength": 32768 }
+        } }
+      },
+      { "name": "skillset.list", "kind": "query", "description": "List the skill sets you can see, by name: ID, name, private or shared, latest revision number, and state (in_step, edited, held, waiting_for_acknowledgement, applying, apply_failed, split, unmapped, joining). An in-app Agent sees only the skill sets its Person switched on. Only a Person sees the folder path.",
+        "request": { "type": "object", "additionalProperties": false },
+        "response": { "type": "object", "additionalProperties": false, "required": ["skillSets", "truncated"], "properties": {
+          "skillSets": { "type": "array", "maxItems": 512, "items": { "$ref": "#/$defs/skillSet" } },
+          "truncated": { "type": "boolean" }
+        } }
+      },
+      { "name": "skill.list", "kind": "query", "description": "List the skills in the skill sets you can see that are mapped to a folder here: skill set ID and name, skill name, description, and the skill's path in its skill set. Filter by name (exact, ignoring case) or skillSetId. Every match is returned, also when several skill sets have a skill with the same name. Errors: skillsets.not_found.",
+        "request": { "type": "object", "additionalProperties": false, "properties": {
+          "name": { "$ref": "#/$defs/skillName" },
+          "skillSetId": { "$ref": "#/$defs/skillSetId" }
+        } },
+        "response": { "type": "object", "additionalProperties": false, "required": ["skills", "truncated"], "properties": {
+          "skills": { "type": "array", "maxItems": 512, "items": { "$ref": "#/$defs/skill" } },
+          "truncated": { "type": "boolean" }
+        } }
+      },
+      { "name": "skill.read", "kind": "query", "description": "Read one skill: its SKILL.md text, as the folder holds it now, and the files in its folder, with paths relative to the skill set. Errors: skillsets.not_found, skillsets.not_mapped (shared, but not mapped to a folder here), skillsets.skill_not_found, skillsets.folder_problem.",
+        "request": { "type": "object", "additionalProperties": false, "required": ["skillSetId", "path"], "properties": {
+          "skillSetId": { "$ref": "#/$defs/skillSetId" },
+          "path": { "$ref": "#/$defs/skillPath" }
+        } },
+        "response": { "type": "object", "additionalProperties": false, "required": ["skillSetId", "path", "name", "description", "markdown", "markdownTruncated", "files", "filesTruncated"], "properties": {
+          "skillSetId": { "$ref": "#/$defs/skillSetId" },
+          "path": { "$ref": "#/$defs/skillPath" },
+          "name": { "$ref": "#/$defs/skillName" },
+          "description": { "$ref": "#/$defs/description" },
+          "markdown": { "type": "string", "maxLength": 131072 },
+          "markdownTruncated": { "type": "boolean" },
+          "files": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/file" } },
+          "filesTruncated": { "type": "boolean" }
+        } }
+      },
+      { "name": "file.read", "kind": "query", "description": "Read one UTF-8 text file of a skill set, as the folder holds it now, one page at a time. offset is a byte offset; pass nextOffset for the next page until it is null. Check that sha256 stays the same between pages. Errors: skillsets.not_found, skillsets.not_mapped, skillsets.path_refused (outside the skill set, ignored, or through a symbolic link), skillsets.file_not_found, skillsets.file_not_text, skillsets.file_too_large, skillsets.invalid_offset, skillsets.folder_problem.",
+        "request": { "type": "object", "additionalProperties": false, "required": ["skillSetId", "path"], "properties": {
+          "skillSetId": { "$ref": "#/$defs/skillSetId" },
+          "path": { "$ref": "#/$defs/path" },
+          "offset": { "$ref": "#/$defs/offset" }
+        } },
+        "response": { "type": "object", "additionalProperties": false, "required": ["path", "offset", "nextOffset", "totalBytes", "sha256", "executable", "script", "text"], "properties": {
+          "path": { "$ref": "#/$defs/path" },
+          "offset": { "$ref": "#/$defs/offset" },
+          "nextOffset": { "anyOf": [{ "$ref": "#/$defs/offset" }, { "type": "null" }] },
+          "totalBytes": { "$ref": "#/$defs/offset" },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "executable": { "type": "boolean" },
+          "script": { "type": "boolean" },
+          "text": { "type": "string", "maxLength": 131072 }
+        } }
+      },
+      { "name": "revision.list", "kind": "query", "description": "List a skill set's revisions, newest first, 64 per page: number, publisher, time sent (milliseconds since 1970, as the publisher stated it), summary, whether it changes scripts, and where it sits: latest, tip, base (this copy is based on it) and branch. split is true when the history has more than one tip. Pass nextOffset as offset for the next page. A private skill set has none. Errors: skillsets.not_found.",
+        "request": { "type": "object", "additionalProperties": false, "required": ["skillSetId"], "properties": {
+          "skillSetId": { "$ref": "#/$defs/skillSetId" },
+          "offset": { "$ref": "#/$defs/offset" }
+        } },
+        "response": { "type": "object", "additionalProperties": false, "required": ["revisions", "split", "nextOffset"], "properties": {
+          "revisions": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/revision" } },
+          "split": { "type": "boolean" },
+          "nextOffset": { "anyOf": [{ "$ref": "#/$defs/offset" }, { "type": "null" }] }
+        } }
+      },
+      { "name": "revision.publish", "kind": "command", "description": "Publish a shared skill set's mapped folder as a new revision on the latest one. For a Person only: an Agent is refused with skillsets.actor_unauthorized. It finishes in the background. Refused unless the copy is on the latest revision, so while a newer one is held or waits for acknowledgement. Errors (skillsets.*): actor_unauthorized, not_found, not_mapped, not_shared, not_on_latest, nothing_to_publish, publication_pending, summary_invalid, folder_problem, sharing_unavailable, and size limits.",
+        "request": { "type": "object", "additionalProperties": false, "required": ["skillSetId", "summary"], "properties": {
+          "skillSetId": { "$ref": "#/$defs/skillSetId" },
+          "summary": { "$ref": "#/$defs/publishSummary" }
+        } },
+        "response": { "type": "object", "additionalProperties": false, "required": ["operationId"], "properties": {
+          "operationId": { "$ref": "#/$defs/operationId" }
+        } }
+      },
+      { "name": "skillsets.changed", "kind": "event", "description": "Notice that skill sets may have changed: an empty, live-only event that may coalesce, with no initial event or replay. List or read again on receipt and after reconnecting.",
+        "event": { "type": "object", "additionalProperties": false }
+      }
+    ]
+  }]
+}

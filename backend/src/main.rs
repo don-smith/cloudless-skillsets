@@ -2,7 +2,8 @@
 
 use std::process::ExitCode;
 
-use cloudless_generated_package_backend::{picker::HELPER_ARG, picker_helper, router};
+use cloudless_generated_package_backend::{backend, picker::HELPER_ARG, picker_helper};
+use cloudless_package_sdk::Package;
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
@@ -15,7 +16,13 @@ fn main() -> ExitCode {
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime.block_on(router().run()),
+        Ok(runtime) => match runtime.block_on(Package::from_backend(backend()).serve()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Package Backend stopped: {error}");
+                ExitCode::FAILURE
+            }
+        },
         Err(_) => ExitCode::FAILURE,
     }
 }

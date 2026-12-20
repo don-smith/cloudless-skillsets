@@ -29,5 +29,6 @@ objc2-app-kit.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+cloudless-package-contract = { path = "../vendor/cloudless/package-contract" }
 cloudless-package-sdk = { path = "../vendor/cloudless/package-sdk", features = ["testing"] }
 tempfile.workspace = true

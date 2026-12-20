@@ -32,6 +32,28 @@ The page lists skill sets on the left. The selected skill set is on the right, w
 - **Revisions** lists the revisions of a shared skill set, newest first.
 - **Settings** has the **In-app Agent can use this skill set** switch, **Unmap folder** and the sharing state. Unmapping never deletes a file.
 
+## Ports for agents
+
+The Package provides the Port Contract `team.cloudless.skillsets` 1.0, in [`ports.json`](ports.json). Agents reach it through the in-app Agent (with the Skill Sets Ports enabled) or the External Gateway (`cdls`). Its `runtime.guide` explains how to use it.
+
+| Port | Kind | What it does |
+|---|---|---|
+| `runtime.guide` | query | The guide for agents, in Markdown. |
+| `skillset.list` | query | The skill sets: ID, name, private or shared, latest revision, and state (`in_step`, `edited`, `held`, `waiting_for_acknowledgement`, `applying`, `apply_failed`, `split`, `unmapped`, `joining`). Only a Person gets the folder path. |
+| `skill.list` | query | The skills in mapped skill sets, filtered by `name` (exact, ignoring case) or `skillSetId`. A name found in several skill sets is returned once for each. |
+| `skill.read` | query | A skill's `SKILL.md` and the files in its folder. |
+| `file.read` | query | One UTF-8 text file, in pages of at most 96 KiB of JSON text. Binary files, ignored paths, paths outside the skill set and paths through symbolic links are refused. |
+| `revision.list` | query | Revisions, newest first, 64 per page: number, publisher, time sent, summary, script changes, latest, tip, base and branch. |
+| `revision.publish` | command | Publishes the mapped folder with a summary, under the same rules as the page. A Person only. |
+| `skillsets.changed` | event | Empty, live-only notice to list or read again. |
+
+Who sees what:
+
+- **An in-app Agent** sees only the skill sets with **In-app Agent can use this skill set** switched on, never sees a folder path, and cannot publish (`skillsets.actor_unauthorized`).
+- **A Person**, such as an agent using the External Gateway on this computer, sees every skill set on this Installation. A Person of another Installation is refused.
+
+Files are read from the mapped folder as it is now, the same files that agents outside Cloudless see. A shared skill set that is not mapped on this computer has no files here: `skill.read`, `file.read` and `revision.publish` refuse it with `skillsets.not_mapped`. Cloudless never runs a skill set's scripts.
+
 ## Make a folder a skill set
 
 A skill set folder needs two files at the top:
@@ -74,7 +96,7 @@ On Linux, `npm run build` includes the GTK3 folder chooser, so it needs the GTK3
 - `npm run lint` also fails if `backend/src` names the Package identity (`npm run check:identity`).
 - `npm test` runs the Backend, UI and script tests, and checks the vendored SDK, the exact dependency pins and the identity rule.
 - `npm run build` builds the Backend and UI, assembles `dist/team.cloudless.skillsets/`, and validates and smoke-launches it.
-- `npm run check:reidentify` copies the built Package, gives the copy another identity and display name, and validates it. Run it after `npm run build`.
+- `npm run check:reidentify` copies the built Package, gives the copy another identity and display name, rewrites the copy's Port Contract identity in `ports.json` and its digest in the manifest, and validates it. Run it after `npm run build`.
 
 ## Install it on your computer
 

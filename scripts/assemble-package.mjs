@@ -40,11 +40,13 @@ export async function assemblePackage({ projectRoot = root, env = process.env, t
   const backend = await readFile(backendSource);
   const ui = await readFile(uiSource);
   const contract = await readFile(contractSource);
+  const ports = manifest.portContract ? await readFile(join(projectRoot, manifest.portContract.path)) : null;
   manifest.backends[0].size = backend.length;
   manifest.backends[0].sha256 = digest(backend);
   manifest.ui.entrypoint.size = ui.length;
   manifest.ui.entrypoint.sha256 = digest(ui);
   manifest.ui.contract.sha256 = digest(contract);
+  if (ports) manifest.portContract.sha256 = digest(ports);
 
   await rm(destination, { recursive: true, force: true });
   await mkdir(join(destination, "backend"), { recursive: true, mode: 0o700 });
@@ -53,6 +55,7 @@ export async function assemblePackage({ projectRoot = root, env = process.env, t
   await chmod(join(destination, backendPath), 0o700);
   await writeFile(join(destination, manifest.ui.entrypoint.path), ui, { mode: 0o600 });
   await writeFile(join(destination, manifest.ui.contract.path), contract, { mode: 0o600 });
+  if (ports) await writeFile(join(destination, manifest.portContract.path), ports, { mode: 0o600 });
   await writeFile(join(destination, "cloudless.package.json"), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
   return destination;
 }

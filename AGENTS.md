@@ -8,7 +8,7 @@ Skill Sets shares agent skills, scripts and assets with a Workspace. A skill set
 
 Rules that hold in every version:
 
-- **Identity comes from the runtime.** The Backend reads its Package identity from `Initialization::package().identity` (see `backend/src/runtime.rs`). The Port Contract identity equals the Package identity. Never write the identity in `backend/src`: `npm run check:identity` fails, and `npm run check:reidentify` proves a re-identified copy still validates.
+- **Identity comes from the runtime.** The Backend reads its Package identity from `Initialization::package().identity` (see `backend/src/runtime.rs`). The Port Contract identity equals the Package identity. The router registers Ports under the fixed key `ports::OWN_CONTRACT`, because registration happens before the `initialize` frame; `ports::Provider` wraps the router and hands it each Port dispatch whose contract is the runtime Package identity, refusing any other as `package.unknown_port`. Serve `lib::backend()`, not `router()` directly. Never write the identity in `backend/src`: `npm run check:identity` fails, and `npm run check:reidentify` proves a re-identified copy still validates.
 - **Folders belong to people.** Unmapping a skill set or removing the Package never deletes its folder. Never overwrite a file that changed after it was read.
 - **Agents read; people publish.** An Agent never publishes a revision and never sees folder paths.
 - **The revision format is permanent once shared.** Change it only with new frozen test vectors and a new format version.
@@ -51,7 +51,8 @@ Today the contract has `skillsets.list` (the skill sets this Installation knows)
 
 | Path | Responsibility |
 |---|---|
-| `cloudless.package.json` | Declares Package identity, compatibility, Backend artifacts, UI artifacts, the UI contract, assets, and required capabilities. |
+| `cloudless.package.json` | Declares Package identity, compatibility, Backend artifacts, UI artifacts, the UI contract, the Port Contract, assets, and required capabilities. |
+| `ports.json` | The Port Contract `team.cloudless.skillsets` 1.0: closed request, response and event schemas for every Port. A minor version may only add Ports; never change an existing Port's schemas. |
 | `ui-contract.json` | Contains closed JSON schemas for every UI request, response, subscription request, and event. |
 | `backend/src/lib.rs` | Builds the router: lifecycle, request and subscription handlers, and error codes. |
 | `backend/src/runtime.rs` | Holds the Package and contract identities the Host sent at run time. |
@@ -63,12 +64,13 @@ Today the contract has `skillsets.list` (the skill sets this Installation knows)
 | `backend/src/manifest/` | Validates `skillset.json`, requires `README.md`, and reads `SKILL.md` front matter into the skill index. |
 | `backend/src/secrets/` | The possible-secret patterns. A finding names a line and a label, never the value. |
 | `backend/src/scripts/` | The script classifier: executable, or an extension on the ADR 0059 list. |
+| `backend/src/ports/` | The Ports: `mod.rs` (handlers per `PortActor`: an Agent sees only switched-on skill sets and no folder paths and cannot publish; a Person must be this Installation), `guide.md` (the `runtime.guide` text; its numbers come from the Backend's limits), `provider.rs` (maps the runtime contract identity onto the router's key), `text.rs` (bounds text by its JSON size so a Port value stays under 256 KiB). |
 | `backend/src/service.rs` | What the UI operations do with folders and the store. Blocking; runs on the blocking pool. |
 | `backend/src/worker.rs` | The background rescans: every 30 seconds, and after watcher hints. |
 | `backend/src/picker.rs`, `backend/src/picker_helper.rs` | The native folder chooser: the Backend runs its own executable with `--skillsets-picker`, which opens the dialog before any async runtime starts. |
 | `backend/migrations/` | One SQL file per schema version. Never edit a migration that has shipped; add a new one. |
 | `backend/src/main.rs` | Starts the Backend through the vendored SDK. Keep it thin. |
-| `backend/tests/` | Exercises Backend behavior through the SDK test harness, with no protocol frames. `tests/support/` scripts one Workspace (record log, blobs, principals) for any number of Installations; `two_installations.rs` shares, publishes and joins across two. |
+| `backend/tests/` | Exercises Backend behavior through the SDK test harness, with no protocol frames. `tests/support/` scripts one Workspace (record log, blobs, principals) for any number of Installations; `two_installations.rs` shares, publishes and joins across two; `ports.rs` calls every Port per actor and checks each request and answer against `ports.json`. |
 | `ui/src/index.ts` | Mounts the Package UI, with its SDK panel layout, and communicates through the supplied `PackageClient`. |
 | `ui/src/styles.ts` | Holds this Package's CSS, adopted into the mount and removed on unmount. |
 | `ui/src/markdown.ts` | Renders README Markdown with `markdown-it`, raw HTML off, links limited to http, https and relative. |
@@ -79,7 +81,7 @@ Today the contract has `skillsets.list` (the skill sets this Installation knows)
 | `scripts/assemble-package.mjs` | Assembles final Backend, UI, contract, and manifest bytes into `dist/`, declaring only the built target's Backend. |
 | `scripts/check-identity.mjs` | Fails when `backend/src` names the Package identity. |
 | `scripts/check-exact-pins.mjs` | Fails unless every direct dependency and the Rust toolchain are pinned exactly. |
-| `scripts/reidentify-check.mjs` | Validates a copy of `dist/` re-identified under another identity and display name. |
+| `scripts/reidentify-check.mjs` | Validates a copy of `dist/` re-identified under another identity and display name, with its Port Contract identity and digest rewritten to match. |
 | `scripts/validate-dist.mjs` | Applies Package Admission's rules to `dist/` and smoke-launches the Backend. |
 | `scripts/verify-vendor.mjs` | Fails when a vendored SDK file no longer matches recorded provenance. |
 | `vendor/cloudless/` | Contains the generated copies of the Package Process Protocol and SDK source used by this project. |
@@ -206,7 +208,7 @@ Package source, trust, Workspace enablement, synchronization, sharing, networkin
 
 Do not edit `dist/` after assembly. Any byte change makes the manifest declaration stale.
 
-The source manifest declares one placeholder Backend per supported target. `npm run build` builds for this machine only, and the assembled manifest declares only that target's Backend. The assembler copies that Backend executable, `ui/dist/index.js`, and `ui-contract.json`. The manifest declares no assets. Keep the UI inside the single ESM bundle unless the product needs a different artifact shape.
+The source manifest declares one placeholder Backend per supported target. `npm run build` builds for this machine only, and the assembled manifest declares only that target's Backend. The assembler copies that Backend executable, `ui/dist/index.js`, `ui-contract.json` and `ports.json`, and fills in `portContract.sha256`. The manifest declares no assets. Keep the UI inside the single ESM bundle unless the product needs a different artifact shape.
 
 If you add UI assets, another Backend, or another target platform, update all of the following together:
 

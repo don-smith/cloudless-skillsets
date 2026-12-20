@@ -13,6 +13,7 @@ pub mod folder;
 pub mod manifest;
 pub mod picker;
 pub mod picker_helper;
+pub mod ports;
 pub mod revision;
 pub mod runtime;
 pub mod scripts;
@@ -270,8 +271,43 @@ struct UnmapResponse {
     folder: String,
 }
 
+/// Every skill set this Installation knows, as the list shows it: local ones, shared ones not
+/// mapped here, and the incoming state and local edits of shared ones mapped here.
+pub(crate) async fn summaries(
+    context: &Context<State>,
+) -> Result<Vec<SkillSetSummary>, BackendError> {
+    let shared = context.state().shared.clone();
+    let (local, joins) = context
+        .blocking(move |_| {
+            let store = shared.store.lock().unwrap_or_else(PoisonError::into_inner);
+            let local = store
+                .list()
+                .map_err(|error| service::storage_error(&error))?;
+            let joins = store
+                .joins()
+                .map_err(|error| service::storage_error(&error))?;
+            Ok((local, joins))
+        })
+        .await?;
+    let inner = context
+        .state()
+        .sharing
+        .as_ref()
+        .map(|sharing| sharing.inner.clone());
+    let mut skill_sets = sharing::view::list(inner.as_deref(), local, &joins);
+    if let Some(inner) = inner {
+        skill_sets = context
+            .blocking(move |_| {
+                apply::badges(&inner, &mut skill_sets);
+                Ok(skill_sets)
+            })
+            .await?;
+    }
+    Ok(skill_sets)
+}
+
 /// One `skillsets.changed` stream: an empty event per change notice.
-fn changes(state: &State) -> EventSubscription {
+pub(crate) fn changes(state: &State) -> EventSubscription {
     let mut receiver = state.shared.changes.subscribe();
     let (sender, subscription) = event_channel(CHANGE_BACKLOG);
     tokio::spawn(async move {
@@ -301,7 +337,7 @@ fn sharing_of(state: &State) -> Result<Arc<sharing::Inner>, BackendError> {
 }
 
 /// Captures a share or publish, then wakes the work loop to carry it out.
-async fn publish(
+pub(crate) async fn publish(
     context: &Context<State>,
     skill_set_id: String,
     kind: sharing::publish::Kind,
@@ -331,11 +367,19 @@ async fn mappings_changed(context: &Context<State>) {
     context.state().notify_changed();
 }
 
-/// The Package Backend.
+/// The Package Backend: the [`router`], serving its Ports under the Port Contract identity the
+/// Host admitted this Package under (see [`ports::Provider`]).
+#[must_use]
+pub fn backend() -> Arc<dyn cloudless_package_sdk::Backend> {
+    ports::Provider::wrap(router().into_backend())
+}
+
+/// The Package's requests, subscriptions and Ports. Its Ports are registered under
+/// [`ports::OWN_CONTRACT`]; serve it through [`backend`] so they answer to the runtime contract.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn router() -> Router<State> {
-    Router::new(|activation| {
+    let router = Router::new(|activation| {
         let identity = RuntimeIdentity::from_package(activation.initialization().package());
         let directory = activation.data_directory().to_path_buf();
         let cancellation = activation.cancellation().clone();
@@ -391,33 +435,7 @@ pub fn router() -> Router<State> {
         Ok(())
     })
     .request(LIST, |context: Context<State>, _: Empty| async move {
-        let shared = context.state().shared.clone();
-        let (local, joins) = context
-            .blocking(move |_| {
-                let store = shared.store.lock().unwrap_or_else(PoisonError::into_inner);
-                let local = store
-                    .list()
-                    .map_err(|error| service::storage_error(&error))?;
-                let joins = store
-                    .joins()
-                    .map_err(|error| service::storage_error(&error))?;
-                Ok((local, joins))
-            })
-            .await?;
-        let inner = context
-            .state()
-            .sharing
-            .as_ref()
-            .map(|sharing| sharing.inner.clone());
-        let mut skill_sets = sharing::view::list(inner.as_deref(), local, &joins);
-        if let Some(inner) = inner {
-            skill_sets = context
-                .blocking(move |_| {
-                    apply::badges(&inner, &mut skill_sets);
-                    Ok(skill_sets)
-                })
-                .await?;
-        }
+        let skill_sets = summaries(&context).await?;
         Ok(ListResponse { skill_sets })
     })
     .subscription(CHANGED, |context: Context<State>, _: Empty| async move {
@@ -753,7 +771,8 @@ pub fn router() -> Router<State> {
                 .unwrap_or_else(PoisonError::into_inner) = Some(request.state);
             Ok(Empty {})
         },
-    )
+    );
+    ports::register(router)
 }
 
 #[cfg(test)]

@@ -1,0 +1,90 @@
+use super::*;
+
+fn summary(folder: bool) -> SkillSetSummary {
+    SkillSetSummary {
+        id: "0".repeat(32),
+        name: "Kit".into(),
+        folder: folder.then(|| "/kit".into()),
+        agent_enabled: false,
+        problem: None,
+        sharing: "shared",
+        revision: Some(1),
+        joining: false,
+        incoming: None,
+        edited: false,
+        split: false,
+    }
+}
+
+#[test]
+fn the_port_value_bound_is_the_hosts() {
+    assert_eq!(
+        PORT_VALUE_BYTES,
+        cloudless_package_contract::ui_contract::MAX_UI_PAYLOAD_BYTES
+    );
+    const { assert!(PAGE_BYTES + 4096 < PORT_VALUE_BYTES / 2) };
+    const { assert!(SKILL_TEXT_BYTES + LIST_BUDGET / 2 < PORT_VALUE_BYTES) };
+}
+
+#[test]
+fn the_guide_fills_every_number_and_stays_small() {
+    let guide = guide();
+    assert!(!guide.contains('{'), "an unfilled placeholder: {guide}");
+    assert!(serde_json::to_string(&guide).unwrap().len() < 32 * 1024);
+    for needle in [
+        "skill.list",
+        "ask the person which skill set to use",
+        "file.read",
+        "nextOffset",
+        "Cloudless does not run scripts",
+        "revision.publish",
+        "skillsets.actor_unauthorized",
+        "held",
+        "acknowledge",
+        "96 KiB",
+        "16 MiB",
+        "280 characters",
+    ] {
+        assert!(guide.contains(needle), "the guide lacks {needle:?}");
+    }
+}
+
+#[test]
+fn the_state_follows_the_most_pressing_condition() {
+    let mut unmapped = summary(false);
+    assert_eq!(state(&unmapped), "unmapped");
+    unmapped.joining = true;
+    assert_eq!(state(&unmapped), "joining");
+    let mut mapped = summary(true);
+    assert_eq!(state(&mapped), "in_step");
+    mapped.edited = true;
+    assert_eq!(state(&mapped), "edited");
+    mapped.split = true;
+    assert_eq!(state(&mapped), "split");
+    for (incoming, expected) in [
+        ("held", "held"),
+        ("needs_ack", "waiting_for_acknowledgement"),
+        ("applying", "applying"),
+        ("failed", "apply_failed"),
+    ] {
+        mapped.incoming = Some(incoming);
+        assert_eq!(state(&mapped), expected);
+    }
+}
+
+#[test]
+fn an_agent_sees_only_switched_on_skill_sets_and_no_folder() {
+    let mut on = summary(true);
+    on.id = "1".repeat(32);
+    on.agent_enabled = true;
+    let off = summary(true);
+    let person = skill_set_list(vec![on.clone(), off.clone()], Viewer::Person);
+    assert_eq!(person.skill_sets.len(), 2);
+    assert!(person.skill_sets.iter().all(|entry| entry.folder.is_some()));
+    let agent = skill_set_list(vec![on, off], Viewer::Agent);
+    assert_eq!(agent.skill_sets.len(), 1);
+    assert_eq!(agent.skill_sets[0].skill_set_id, "1".repeat(32));
+    assert!(agent.skill_sets[0].folder.is_none());
+    let encoded = serde_json::to_value(&agent).unwrap();
+    assert!(encoded["skillSets"][0].get("folder").is_none());
+}
