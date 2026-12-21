@@ -50,6 +50,37 @@ fn the_guide_fills_every_number_and_stays_small() {
 }
 
 #[test]
+fn the_guide_sends_each_kind_of_agent_to_its_section() {
+    let guide = guide();
+    for heading in [
+        "## Which part to read",
+        "## For an in-app Agent: scripts and commands",
+        "## For an external coding agent: install a skill set in your harness",
+        "## Prepare a skill collection used outside Cloudless",
+    ] {
+        assert!(guide.contains(heading), "the guide lacks {heading:?}");
+    }
+    for needle in [
+        "Link, never copy",
+        "No `../`",
+        "skillset.list",
+        "`folder`",
+        "ask the person which one to link",
+        "check the links again",
+        "edited",
+        "Hand that step to the person",
+        "the exact command",
+        "Never invent a path",
+        "frontmatter",
+        "_shared/",
+        "approval",
+        "Publishing is the person's decision",
+    ] {
+        assert!(guide.contains(needle), "the guide lacks {needle:?}");
+    }
+}
+
+#[test]
 fn the_state_follows_the_most_pressing_condition() {
     let mut unmapped = summary(false);
     assert_eq!(state(&unmapped), "unmapped");

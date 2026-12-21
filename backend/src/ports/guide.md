@@ -1,8 +1,17 @@
 # Skill Sets guide
 
+## Which part to read
+
+Read "What a skill set is" first. Then read only the part for you:
+
+- **An in-app Agent** runs inside Cloudless. It has no shell and sees no paths. Read "Find a skill", "Read a skill" and "For an in-app Agent: scripts and commands".
+- **An external coding agent**, such as Claude Code or Codex, reaches these Ports with `cdls` on the person's computer. It has a filesystem and a shell. Read "For an external coding agent: install a skill set in your harness". When the person asks you to review a skill collection before they share it, also read "Prepare a skill collection used outside Cloudless".
+
+All agents can read "Revisions and publishing" and "Changes".
+
 ## What a skill set is
 
-A skill set is a folder of agent skills, scripts and assets on this computer. Each skill set has an ID, a name and a `README.md`. A skill is a folder `skills/<name>/` with a `SKILL.md`, whose front matter gives the skill's `name` and `description`.
+A skill set is a folder of agent skills, scripts and assets on this computer. Each skill set has an ID, a name and a `README.md`. A skill is a folder `skills/<name>/` with a `SKILL.md`, whose frontmatter gives the skill's `name` and `description`. A skill keeps its scripts, references and assets inside its own folder.
 
 A skill set is private to this Installation, or shared with the Workspace. A shared skill set has numbered revisions. Each Person maps it to a folder on their own computer.
 
@@ -34,9 +43,75 @@ You read the files as the folder holds them now. These are the same files that a
 
 A shared skill set that is not mapped to a folder on this computer has no files here. `skill.read` and `file.read` refuse it with `skillsets.not_mapped`. Ask the person to map it on the Skill Sets page.
 
-## Scripts
+## For an in-app Agent: scripts and commands
 
-Cloudless does not run scripts. A skill can tell you to run one of its scripts. Run it yourself, with your own tools, in the skill set's folder, and only when the person agrees to it. `skill.read` and `file.read` mark scripts with `script: true`.
+Cloudless does not run scripts, and you cannot run them. `skill.read` and `file.read` mark scripts with `script: true`.
+
+When a skill tells you to run a script or a command, do not try to run it. Hand that step to the person:
+
+1. Tell them that you cannot run it.
+2. Give them the exact command, as the skill gives it.
+3. Tell them where the skill is: the skill set name and the skill's location as the skill gives it, such as `skills/plan/scripts/check.sh` in the skill set "Kit".
+4. Ask them to tell you the result, then continue.
+
+Never invent a path. You never see where the folder is on the person's computer, so do not guess one.
+
+## For an external coding agent: install a skill set in your harness
+
+Use a skill set the way you use any skills: your harness loads them from its own skill folder and reads them when it needs them. Do not read the skills one Port call at a time with `skill.read` and `file.read`.
+
+### Find the folders
+
+Call `skillset.list`. As a Person, you see every skill set on this Installation. Each entry has the skill set ID, name, `state`, `edited`, and, when the skill set is mapped to a folder on this computer, `folder`: the folder's absolute path. An entry without `folder` is not mapped here. Ask the person to map it on the Skill Sets page if they want it.
+
+Each skill is a folder `<folder>/skills/<name>/` with a `SKILL.md`. Call `skill.list` with the `skillSetId` to list them.
+
+### Link, never copy
+
+Link each `<folder>/skills/<name>/` folder into your harness's skill folder with a symbolic link. For Claude Code, that is `~/.claude/skills/<name>` for the person, or `.claude/skills/<name>` in a project. For another harness, use that harness's own skill folder.
+
+- Link, never copy. A copy does not get new revisions.
+- Never replace an existing entry in the harness's skill folder. Never link over a file, folder or link that you did not make.
+- When a name is already in use, or two skill sets have a skill with the same name, ask the person which one to link. Never pick one yourself.
+
+### After a revision
+
+A revision can add, rename or remove skills. After the person applies a revision, check the links again. Link new skills, and ask the person before you remove a link to a skill that is gone.
+
+### Edits and scripts
+
+The links point at the mapped folder. When you or the person change a file there, Skill Sets shows the skill set as edited (`edited` is true). It then holds new revisions until the person decides on the Skill Sets page. Publishing is the person's decision, through the Skill Sets page or `revision.publish`. Do not publish unless the person asks you to.
+
+Cloudless does not run scripts. Your harness and the person decide whether a skill's scripts run.
+
+## Prepare a skill collection used outside Cloudless
+
+Do this when the person brings skills they used with a coding agent outside Cloudless, and asks you to review them before they share the skill set. Work in the mapped folder.
+
+The recommended layout:
+
+```
+<set>/
+  README.md
+  skillset.json
+  skills/<name>/SKILL.md
+  skills/<name>/scripts/
+  skills/<name>/references/
+  skills/<name>/assets/
+```
+
+Each skill keeps its scripts, references and assets inside its own folder.
+
+1. Compare the folder with the recommended layout. List each difference.
+2. Read `README.md`. Write it if it is missing, or improve it: what the skill set is for, who it is for, and its skills.
+3. Make each skill self-contained. No `../`: a skill refers to its own files only by paths relative to its own folder, such as `scripts/check.sh`. Your harness gives a skill an absolute base folder, which is the link. Some tools, such as Node, resolve `..` in the path text, so `<base>/../_shared/x.mjs` points next to the link, not into the skill set. Find:
+   - `../` in any file of a skill;
+   - shared folders such as `_shared/` that more than one skill uses;
+   - paths outside the skill set, such as absolute paths or `~/`.
+4. Check that each `SKILL.md` has `name` and `description` in its frontmatter.
+5. Check that each script and reference is named by a path relative to the skill's own folder.
+6. Propose the changes: which files move, and which references change. A file that several skills share goes into each skill that uses it, or becomes a skill of its own. Get the person's approval before you change a file.
+7. When you are done, remind the person that publishing is their decision.
 
 ## Revisions and publishing
 

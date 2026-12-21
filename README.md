@@ -54,6 +54,12 @@ Who sees what:
 
 Files are read from the mapped folder as it is now, the same files that agents outside Cloudless see. A shared skill set that is not mapped on this computer has no files here: `skill.read`, `file.read` and `revision.publish` refuse it with `skillsets.not_mapped`. Cloudless never runs a skill set's scripts.
 
+The guide opens by sending each kind of agent to its own part:
+
+- **An in-app Agent** reads skills one Port call at a time. When a skill says to run a script or command, it hands that step to you, with the exact command and where the skill is.
+- **An external coding agent** (Claude Code, Codex and others) uses a skill set like any other skills. It gets the folder paths from `skillset.list` and links each `skills/<name>/` folder into its harness's skill folder. It links, never copies, so new revisions reach it. It never replaces an entry it didn't make, asks you on a name clash, and checks the links again after a revision. Its edits show as edited and hold incoming revisions. Publishing stays your decision.
+- **Before you share a collection from outside Cloudless**, the guide's preparation pass has an external agent check the layout, the README, the frontmatter and `../` paths. It proposes moves and fixes, and changes nothing until you agree.
+
 ## Make a folder a skill set
 
 Lay out a skill set like this. It is the layout coding agents expect, and the one Skill Sets reads. The Package page's **Configuration** tab shows it too.
