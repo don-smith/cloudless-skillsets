@@ -25,12 +25,13 @@ Two people working offline can both publish from the same revision, and the hist
 
 The revision record format is in [`backend/REVISION_FORMAT.md`](backend/REVISION_FORMAT.md).
 
-The page lists skill sets on the left. The selected skill set is on the right, with a status line, messages, and the README, Files, Revisions and Settings tabs:
+The page lists skill sets on the left. The selected skill set is on the right, with a status line, messages, and the README, Skills, Files, Revisions and Settings tabs:
 
-- **README** renders `README.md` and lists the skills under `skills/<name>/SKILL.md`.
+- **README** renders `README.md`.
+- **Skills** lists each skill under `skills/<name>/SKILL.md`, with its name on the left and its description on the right.
 - **Files** lists every file that is not ignored. It marks scripts and possible secrets, and lists symbolic links (never followed) and paths that cannot be read.
 - **Revisions** lists the revisions of a shared skill set, newest first.
-- **Settings** has the **In-app Agent can use this skill set** switch, **Unmap folder** and the sharing state. Unmapping never deletes a file.
+- **Settings** has the **In-app Agent can use this skill set** switch, **Unmap folder** and the sharing state; Share… and Publish… are at the top right. Unmapping never deletes a file.
 
 ## Ports for agents
 
