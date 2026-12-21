@@ -82,6 +82,8 @@ fn the_guide_sends_each_kind_of_agent_to_its_section() {
         "_shared/",
         "approval",
         "Change nothing until the person approves",
+        "read `skills/<skill>/x`",
+        "Resolve each relative path from the file that contains it",
         "Do not write it yet",
         "makes the skill set edited",
         "Publishing is the person's decision",

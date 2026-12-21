@@ -23,7 +23,7 @@ If you are an in-app Agent, you see only the skill sets your Person switched on 
 2. Each result gives the skill set ID and name, the skill's name and description, and its `path`, such as `skills/plan`.
 3. Call `skillset.list` to see the skill sets themselves and their state.
 
-An empty `skill.list` for a skill set that is mapped here may mean that its folder uses an outside layout: its skills are not in `skills/<name>/SKILL.md`, such as `<name>/SKILL.md` at the top level. Skill Sets reads only `skills/<name>/SKILL.md`. `skillset.list` then reports `problem` as `skills_outside_layout` for that skill set. That is the cue to offer the person the preparation pass in "Prepare a skill collection used outside Cloudless". An in-app Agent tells the person instead.
+An empty `skill.list`, or one missing skills you expected, for a skill set that is mapped here may mean that its folder uses an outside layout: its skills are not in `skills/<name>/SKILL.md`, such as `<name>/SKILL.md` at the top level. Skill Sets reads only `skills/<name>/SKILL.md`. `skillset.list` then reports `problem` as `skills_outside_layout` for that skill set. That is the cue to offer the person the preparation pass in "Prepare a skill collection used outside Cloudless". An in-app Agent tells the person instead.
 
 ### When several skill sets have the same skill
 
@@ -32,7 +32,7 @@ An empty `skill.list` for a skill set that is mapped here may mean that its fold
 ## Read a skill
 
 1. Call `skill.read` with the `skillSetId` and the skill's `path`. It returns the `SKILL.md` text and the files in the skill's folder.
-2. Call `file.read` with the `skillSetId` and a file's `path` to read any other text file of the skill set. Paths are relative to the skill set's folder, such as `skills/plan/reference.md`.
+2. Call `file.read` with the `skillSetId` and a file's `path` to read any other text file of the skill set. Paths are relative to the skill set's folder, such as `skills/plan/reference.md`. When a skill refers to another skill as `../<skill>/x`, read `skills/<skill>/x`. `file.read` refuses any path with `..` in it.
 3. `file.read` returns at most about {page_kib} KiB per call. When `nextOffset` is not null, call again with `offset` set to it. Stop when `nextOffset` is null. If `sha256` changes between pages, the file changed: start again from offset 0.
 
 You read the files as the folder holds them now. These are the same files that agents outside Cloudless see in that folder.
@@ -109,12 +109,12 @@ The recommended layout:
 
 Each skill keeps its scripts, references and assets inside its own folder. A skill may refer to another skill in the same set as `../<skill>/…`.
 
-1. Compare the folder with the recommended layout. List each difference. A `SKILL.md` outside `skills/<name>/`, such as `<name>/SKILL.md` at the top level, is not read: propose moving that skill to `skills/<name>/`. Skills moved together keep their `../<skill>/` references.
+1. Compare the folder with the recommended layout. List each difference. A `SKILL.md` outside `skills/<name>/`, such as `<name>/SKILL.md` at the top level, is not read: propose moving that skill to `skills/<name>/`. A `SKILL.md` at the top of the set is a single skill: propose moving it, with its files, to `skills/<its name>/`. Skills moved together keep their `../<skill>/` references.
 2. Read `README.md`. Draft one if it is missing, or draft improvements: what the skill set is for, who it is for, and its skills. Do not write it yet; it is part of the proposal in step 6.
 3. Keep every reference inside the skill set. A skill refers to its own files by paths relative to its own folder, such as `scripts/check.sh`, and to another skill in the same set as `../<skill>/…`. Your harness gives a skill an absolute base folder, which is the link. Some tools, such as Node, resolve `..` in the path text, so `<base>/../<skill>/x.mjs` finds the sibling skill only because every skill is linked under its own folder name. A folder that isn't a skill is never linked, so never refer to one, such as `_shared/`, or to anything outside the set. Find:
    - references to a folder that isn't a skill, such as `_shared/` or `../_shared/`;
    - paths outside the skill set, such as absolute paths, `~/`, or `../../`.
-   `../<sibling skill>/` is fine.
+   `../<sibling skill>/` is fine. Resolve each relative path from the file that contains it: a script in `skills/plan/scripts/` that uses `../references/a.md` stays in its own skill, and `../../myflow/x.mjs` reaches a sibling skill. Flag a path only when it lands outside `skills/<a skill>/`.
 4. Check that each `SKILL.md` has `name` and `description` in its frontmatter.
 5. Check that each script and reference is named by a path relative to the skill's own folder.
 6. Propose the changes: which files move, and which references change. Files that several skills share belong in one skill that the others refer to with `../<skill>/…`, not in a support folder. Get the person's approval before you change a file.

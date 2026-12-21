@@ -92,8 +92,8 @@ export function folderProblemText(problem: FolderProblem, folder: string): strin
 
 /** A mapped folder keeps `count` SKILL.md files outside `skills/<name>/SKILL.md`. */
 export function outsideSkillsText(count: number): string {
-  const found = count === 1 ? "Found 1 skill outside skills/." : `Found ${count} skills outside skills/.`;
-  return `${found} Skill Sets only reads skills/<name>/SKILL.md. The Configuration tab shows the layout. A coding agent can move them for you: ask it to follow the preparation pass in the Skill Sets guide (the runtime.guide Port).`;
+  const found = count === 1 ? "Found 1 skill that isn't at skills/<name>/SKILL.md." : `Found ${count} skills that aren't at skills/<name>/SKILL.md.`;
+  return `${found} Skill Sets only reads skills there. The Configuration tab shows the layout. A coding agent can move them for you: ask it to follow the preparation pass in the Skill Sets guide (the runtime.guide Port).`;
 }
 
 /** Why an apply stopped with `path_exists`: a file of the person's own is where the revision adds one. */

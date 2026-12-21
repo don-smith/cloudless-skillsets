@@ -694,7 +694,7 @@ describe("Skill Sets page", () => {
     const { root, unmount } = setup(client);
     await settle();
     const warning = root.querySelector<HTMLElement>(".message--warning")!;
-    expect(warning.textContent).toContain("Found 21 skills outside skills/. Skill Sets only reads skills/<name>/SKILL.md.");
+    expect(warning.textContent).toContain("Found 21 skills that aren't at skills/<name>/SKILL.md. Skill Sets only reads skills there.");
     expect(warning.textContent).toContain("Configuration tab");
     expect(warning.textContent).toContain("runtime.guide");
     expect(warning.textContent).not.toContain("Dismiss");
@@ -709,7 +709,7 @@ describe("Skill Sets page", () => {
     outside = 1;
     const again = setup(client);
     await settle();
-    expect(again.root.querySelector(".message--warning")?.textContent).toContain("Found 1 skill outside skills/.");
+    expect(again.root.querySelector(".message--warning")?.textContent).toContain("Found 1 skill that isn't at skills/<name>/SKILL.md.");
     await again.unmount();
 
     outside = 0;
