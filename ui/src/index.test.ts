@@ -79,6 +79,7 @@ function detailOf(summary: SkillSetSummary, overrides: Partial<SkillSetDetail> =
     manifestProblems: [],
     readme: summary.folder === null ? null : { markdown: "# MyFlow\n\nFive **stages**.", truncated: false },
     skills: [],
+    outsideSkills: 0,
     ...overrides,
   };
 }
@@ -680,6 +681,42 @@ describe("Skill Sets page", () => {
     warning.querySelector<HTMLButtonElement>(".message-close")!.click();
     expect(root.querySelector(".message--warning")).toBeNull();
     await unmount();
+  });
+
+  it("reports skills outside skills/ as a message that closes with an X", async () => {
+    let outside = 21;
+    const client = fakeClient({
+      list: () => ({ skillSets: [MYFLOW] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW, { outsideSkills: outside }), sharing: PRIVATE }),
+      },
+    });
+    const { root, unmount } = setup(client);
+    await settle();
+    const warning = root.querySelector<HTMLElement>(".message--warning")!;
+    expect(warning.textContent).toContain("Found 21 skills outside skills/. Skill Sets only reads skills/<name>/SKILL.md.");
+    expect(warning.textContent).toContain("Configuration tab");
+    expect(warning.textContent).toContain("runtime.guide");
+    expect(warning.textContent).not.toContain("Dismiss");
+    expect(warning.querySelector("button")?.textContent).toBe("");
+    const close = warning.querySelector<HTMLButtonElement>(".message-close")!;
+    expect(close.getAttribute("aria-label")).toBe("Close message");
+    expect(close.querySelector("svg")).not.toBeNull();
+    close.click();
+    expect(root.querySelector(".message--warning")).toBeNull();
+    await unmount();
+
+    outside = 1;
+    const again = setup(client);
+    await settle();
+    expect(again.root.querySelector(".message--warning")?.textContent).toContain("Found 1 skill outside skills/.");
+    await again.unmount();
+
+    outside = 0;
+    const none = setup(client);
+    await settle();
+    expect(none.root.querySelector(".message--warning")).toBeNull();
+    await none.unmount();
   });
 
   it("lists again when the Backend says the skill sets changed", async () => {

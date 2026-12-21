@@ -90,6 +90,12 @@ export function folderProblemText(problem: FolderProblem, folder: string): strin
   }
 }
 
+/** A mapped folder keeps `count` SKILL.md files outside `skills/<name>/SKILL.md`. */
+export function outsideSkillsText(count: number): string {
+  const found = count === 1 ? "Found 1 skill outside skills/." : `Found ${count} skills outside skills/.`;
+  return `${found} Skill Sets only reads skills/<name>/SKILL.md. The Configuration tab shows the layout. A coding agent can move them for you: ask it to follow the preparation pass in the Skill Sets guide (the runtime.guide Port).`;
+}
+
 /** Why an apply stopped with `path_exists`: a file of the person's own is where the revision adds one. */
 export function pathExistsText(path: string, revisionNumber: number): string {
   return `${path} is already in the folder, and revision ${revisionNumber} now shares it. Move or rename your copy, then Try again.`;
@@ -320,24 +326,26 @@ export const CONFIGURATION_TEXT = Object.freeze({
       "  skills/",
       "    <skill>/",
       "      SKILL.md       one folder per skill",
-      "      scripts/       kept inside the skill that uses them",
+      "      scripts/       kept inside a skill",
       "      references/",
       "      assets/",
     ].join("\n"),
   },
   selfContained: {
-    title: "Keep each skill self-contained",
-    intro: "So a skill works wherever an agent loads it.",
+    title: "Keep references inside the set",
+    intro: "So skills work wherever an agent links them.",
     body: [
-      "Each skill refers to its own files by paths relative to its own folder, such as scripts/check.sh. Never use ../ to reach another skill or a shared folder.",
-      "Coding agents load a skill by linking its folder into their own skills folder, and ../ paths break through such links.",
-      "If skills share a file, copy it into each skill that uses it, or make it a skill of its own.",
+      "Each skill refers to its own files by paths relative to its own folder, such as scripts/check.sh. A skill may refer to another skill in the same set as ../<skill>/…, such as ../myflow/scripts/run.mjs.",
+      "Coding agents load a skill set by linking each skill's folder into their own skills folder. So link every skill of the set under its own folder name: the link name must be the folder name. A ../<skill>/ path breaks when that skill isn't linked under its folder name.",
+      "Never refer to a folder that isn't a skill, such as _shared/, or to anything outside the set.",
+      "Files that several skills share belong in one skill that the others refer to with ../<skill>/…, not in a support folder.",
     ],
   },
   reads: {
     title: "What Skill Sets reads",
     intro: "What counts as a skill, and what is left out.",
     body: [
+      "Skill Sets reads skills only from skills/<name>/SKILL.md, and tells you when it finds a SKILL.md anywhere else.",
       "A folder under skills/ without a SKILL.md isn't a skill.",
       ".git is always ignored.",
     ],

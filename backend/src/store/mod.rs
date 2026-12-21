@@ -12,6 +12,7 @@ mod skill_sets;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -90,6 +91,10 @@ pub struct SkillSetSummary {
     pub edited: bool,
     /// The shared history has more than one tip.
     pub split: bool,
+    /// How many `SKILL.md` files the mapped folder holds outside `skills/<name>/SKILL.md`, which
+    /// Skill Sets does not read. Not part of the UI list.
+    #[serde(skip)]
+    pub outside_skills: u64,
 }
 
 /// The open database.
@@ -120,6 +125,7 @@ impl Store {
     ///
     /// Returns `Storage` when SQLite fails.
     pub fn list(&self) -> Result<Vec<SkillSetSummary>, StoreError> {
+        let outside = self.outside_skills()?;
         let mut statement = self.connection.prepare(
             "SELECT s.id, s.name, m.folder, s.agent_enabled, m.problem
                FROM skill_sets s LEFT JOIN mappings m ON m.skill_set_id = s.id
@@ -138,8 +144,42 @@ impl Store {
                 incoming: None,
                 edited: false,
                 split: false,
+                outside_skills: 0,
             })
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut list: Vec<SkillSetSummary> = rows.collect::<Result<_, _>>()?;
+        for summary in &mut list {
+            summary.outside_skills = outside.get(&summary.id).copied().unwrap_or(0);
+        }
+        Ok(list)
+    }
+
+    /// For each mapped skill set with any, how many `SKILL.md` files of its file index lie
+    /// outside `skills/<name>/SKILL.md`. Reads only the indexed paths named `SKILL.md`, so ignored
+    /// paths and `.git` are never counted.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Storage` when SQLite fails.
+    fn outside_skills(&self) -> Result<HashMap<String, u64>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT skill_set_id, path FROM files WHERE path LIKE '%SKILL.md'
+              ORDER BY skill_set_id, path",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut paths: HashMap<String, Vec<String>> = HashMap::new();
+        for row in rows {
+            let (id, path) = row?;
+            paths.entry(id).or_default().push(path);
+        }
+        Ok(paths
+            .into_iter()
+            .filter_map(|(id, paths)| {
+                let count = crate::manifest::outside_skills(paths.iter().map(String::as_str));
+                (count > 0).then(|| (id, u64::try_from(count).unwrap_or(u64::MAX)))
+            })
+            .collect())
     }
 }

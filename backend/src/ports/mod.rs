@@ -176,6 +176,19 @@ struct SkillSetListResponse {
     truncated: bool,
 }
 
+/// Reported for a mapped folder with `SKILL.md` files outside `skills/<name>/SKILL.md`, when the
+/// folder has no other problem. The contract's `problem` is free text, so this adds no schema.
+const SKILLS_OUTSIDE_LAYOUT: &str = "skills_outside_layout";
+
+/// What a Port reports as wrong with a skill set's folder: the latest scan's problem, or else
+/// skills outside the layout.
+fn problem(summary: &SkillSetSummary) -> Option<String> {
+    summary.problem.clone().or_else(|| {
+        (summary.folder.is_some() && summary.outside_skills > 0)
+            .then(|| SKILLS_OUTSIDE_LAYOUT.to_owned())
+    })
+}
+
 fn skill_set_list(list: Vec<SkillSetSummary>, viewer: Viewer) -> SkillSetListResponse {
     let list = visible(list, viewer);
     let total = list.len();
@@ -185,6 +198,7 @@ fn skill_set_list(list: Vec<SkillSetSummary>, viewer: Viewer) -> SkillSetListRes
         .take(MAX_LISTED)
         .map(|summary| SkillSetEntry {
             state: state(&summary),
+            problem: problem(&summary),
             sharing: if summary.sharing == "private" {
                 "private"
             } else {
@@ -196,7 +210,6 @@ fn skill_set_list(list: Vec<SkillSetSummary>, viewer: Viewer) -> SkillSetListRes
             split: summary.split,
             edited: summary.edited,
             agent_enabled: summary.agent_enabled,
-            problem: summary.problem,
             folder: summary.folder.filter(|_| viewer == Viewer::Person),
         })
         .map_while(|entry| {

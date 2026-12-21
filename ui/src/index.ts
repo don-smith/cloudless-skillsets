@@ -39,6 +39,7 @@ import {
   joinProgressText,
   localChangeText,
   nameProblem,
+  outsideSkillsText,
   overwriteText,
   pathExistsText,
   plural,
@@ -1250,6 +1251,9 @@ export function mount(context: PackageMountContext): PackageUnmount {
         `${folderProblemText(selected.problem, selected.folder)} ${details}`.trim(),
         "warning",
       );
+    }
+    if (selected.folder !== null && selected.outsideSkills > 0) {
+      stateMessage(`outside:${selected.outsideSkills}`, outsideSkillsText(selected.outsideSkills), "warning");
     }
   };
 

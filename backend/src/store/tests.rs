@@ -68,6 +68,7 @@ fn lists_skill_sets_by_name_with_their_folder_when_mapped() {
                 incoming: None,
                 edited: false,
                 split: false,
+                outside_skills: 0,
             },
             SkillSetSummary {
                 id: ID_A.to_owned(),
@@ -81,6 +82,7 @@ fn lists_skill_sets_by_name_with_their_folder_when_mapped() {
                 incoming: None,
                 edited: false,
                 split: false,
+                outside_skills: 0,
             },
         ]
     );

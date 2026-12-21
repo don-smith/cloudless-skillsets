@@ -11,7 +11,7 @@ All agents can read "Revisions and publishing" and "Changes".
 
 ## What a skill set is
 
-A skill set is a folder of agent skills, scripts and assets on this computer. Each skill set has an ID, a name and a `README.md`. A skill is a folder `skills/<name>/` with a `SKILL.md`, whose frontmatter gives the skill's `name` and `description`. A skill keeps its scripts, references and assets inside its own folder.
+A skill set is a folder of agent skills, scripts and assets on this computer. Each skill set has an ID, a name and a `README.md`. A skill is a folder `skills/<name>/` with a `SKILL.md`, whose frontmatter gives the skill's `name` and `description`. A skill keeps its scripts, references and assets inside its own folder. A skill may also refer to another skill in the same skill set as `../<skill>/…`, such as `../myflow/scripts/run.mjs`.
 
 A skill set is private to this Installation, or shared with the Workspace. A shared skill set has numbered revisions. Each Person maps it to a folder on their own computer.
 
@@ -22,6 +22,8 @@ If you are an in-app Agent, you see only the skill sets your Person switched on 
 1. Call `skill.list` with `name` to find a skill by its name. The match is exact and ignores case. Call it without `name` to list every skill you can see.
 2. Each result gives the skill set ID and name, the skill's name and description, and its `path`, such as `skills/plan`.
 3. Call `skillset.list` to see the skill sets themselves and their state.
+
+An empty `skill.list` for a skill set that is mapped here may mean that its folder uses an outside layout: its skills are not in `skills/<name>/SKILL.md`, such as `<name>/SKILL.md` at the top level. Skill Sets reads only `skills/<name>/SKILL.md`. `skillset.list` then reports `problem` as `skills_outside_layout` for that skill set. That is the cue to offer the person the preparation pass in "Prepare a skill collection used outside Cloudless". An in-app Agent tells the person instead.
 
 ### When several skill sets have the same skill
 
@@ -68,9 +70,10 @@ Each skill is a folder `<folder>/skills/<name>/` with a `SKILL.md`. Call `skill.
 
 ### Link, never copy
 
-Link each `<folder>/skills/<name>/` folder into your harness's skill folder with a symbolic link. For Claude Code, that is `~/.claude/skills/<name>` for the person, or `.claude/skills/<name>` in a project. For another harness, use that harness's own skill folder.
+Link all the skills of the skill set. Link each `<folder>/skills/<name>/` folder into your harness's skill folder with a symbolic link, under its own folder name `<name>`. For Claude Code, that is `~/.claude/skills/<name>` for the person, or `.claude/skills/<name>` in a project. For another harness, use that harness's own skill folder.
 
 - Link, never copy. A copy does not get new revisions.
+- Link every skill under its own folder name: the link name must be the folder name. A skill can refer to another skill in the same set as `../<skill>/…`. Some tools, such as Node, resolve `..` in the path text, so `<harness>/plan/../myflow/x.mjs` becomes `<harness>/myflow/x.mjs`: the linked `myflow` skill. If a skill that another skill needs can't be linked under its folder name, references to it break.
 - Never replace an existing entry in the harness's skill folder. Never link over a file, folder or link that you did not make. A link that already points at the same `<folder>/skills/<name>/` is already in place: keep it.
 - When a name is already in use, or two skill sets have a skill with the same name, ask the person which one to link. Never pick one yourself.
 
@@ -104,17 +107,17 @@ The recommended layout:
   skills/<name>/assets/
 ```
 
-Each skill keeps its scripts, references and assets inside its own folder.
+Each skill keeps its scripts, references and assets inside its own folder. A skill may refer to another skill in the same set as `../<skill>/…`.
 
-1. Compare the folder with the recommended layout. List each difference.
+1. Compare the folder with the recommended layout. List each difference. A `SKILL.md` outside `skills/<name>/`, such as `<name>/SKILL.md` at the top level, is not read: propose moving that skill to `skills/<name>/`. Skills moved together keep their `../<skill>/` references.
 2. Read `README.md`. Draft one if it is missing, or draft improvements: what the skill set is for, who it is for, and its skills. Do not write it yet; it is part of the proposal in step 6.
-3. Make each skill self-contained. No `../`: a skill refers to its own files only by paths relative to its own folder, such as `scripts/check.sh`. Your harness gives a skill an absolute base folder, which is the link. Some tools, such as Node, resolve `..` in the path text, so `<base>/../_shared/x.mjs` points next to the link, not into the skill set. Find:
-   - `../` in any file of a skill;
-   - shared folders such as `_shared/` that more than one skill uses;
-   - paths outside the skill set, such as absolute paths or `~/`.
+3. Keep every reference inside the skill set. A skill refers to its own files by paths relative to its own folder, such as `scripts/check.sh`, and to another skill in the same set as `../<skill>/…`. Your harness gives a skill an absolute base folder, which is the link. Some tools, such as Node, resolve `..` in the path text, so `<base>/../<skill>/x.mjs` finds the sibling skill only because every skill is linked under its own folder name. A folder that isn't a skill is never linked, so never refer to one, such as `_shared/`, or to anything outside the set. Find:
+   - references to a folder that isn't a skill, such as `_shared/` or `../_shared/`;
+   - paths outside the skill set, such as absolute paths, `~/`, or `../../`.
+   `../<sibling skill>/` is fine.
 4. Check that each `SKILL.md` has `name` and `description` in its frontmatter.
 5. Check that each script and reference is named by a path relative to the skill's own folder.
-6. Propose the changes: which files move, and which references change. A file that several skills share goes into each skill that uses it, or becomes a skill of its own. Get the person's approval before you change a file.
+6. Propose the changes: which files move, and which references change. Files that several skills share belong in one skill that the others refer to with `../<skill>/…`, not in a support folder. Get the person's approval before you change a file.
 7. When you are done, remind the person that publishing is their decision.
 
 ## Revisions and publishing

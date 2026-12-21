@@ -751,3 +751,65 @@ async fn publishing_is_for_this_installations_person_and_a_shared_but_unmapped_s
     assert_eq!(revisions["revisions"].as_array().unwrap().len(), 2);
     assert_eq!(revisions["revisions"][0]["base"], false);
 }
+
+#[tokio::test]
+async fn skills_outside_the_layout_are_reported_on_the_page_and_to_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let mut a = ana(&world, dir.path()).await;
+    let folder = dir.path().join("old");
+    skill_set_folder(&folder, "Old");
+    std::fs::write(
+        folder.join("skillset.json"),
+        r#"{"name":"Old","ignore":["drafts/"]}"#,
+    )
+    .unwrap();
+    let skill = "---\nname: x\ndescription: X.\n---\n";
+    for path in [
+        "review/SKILL.md",
+        "scope/SKILL.md",
+        // Never counted: an ignored path, and a skill's own file.
+        "drafts/idea/SKILL.md",
+        "skills/plan/templates/SKILL.md",
+    ] {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, skill).unwrap();
+    }
+    let id = create(&mut a, &folder).await;
+    // Nor .git (made after mapping, so the mapping needs no confirmation).
+    std::fs::create_dir_all(folder.join(".git/hooks")).unwrap();
+    std::fs::write(folder.join(".git/hooks/SKILL.md"), skill).unwrap();
+
+    let page = a
+        .request("skillset.get", json!({ "skillSetId": id }))
+        .await
+        .unwrap();
+    assert_eq!(page["skillSet"]["outsideSkills"], 2);
+    assert_eq!(page["skillSet"]["problem"], Value::Null);
+    for actor in [person(ANA), agent()] {
+        let listed = port(&mut a, &actor, "skillset.list", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(listed["skillSets"][0]["problem"], "skills_outside_layout");
+    }
+    let skills = port(&mut a, &agent(), "skill.list", json!({ "skillSetId": id }))
+        .await
+        .unwrap();
+    assert_eq!(skills["skills"].as_array().unwrap().len(), 1);
+
+    // Moved into skills/: nothing left to report.
+    for name in ["review", "scope"] {
+        std::fs::create_dir_all(folder.join("skills")).unwrap();
+        std::fs::rename(folder.join(name), folder.join("skills").join(name)).unwrap();
+    }
+    let page = a
+        .request("skillset.get", json!({ "skillSetId": id }))
+        .await
+        .unwrap();
+    assert_eq!(page["skillSet"]["outsideSkills"], 0);
+    let listed = port(&mut a, &person(ANA), "skillset.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed["skillSets"][0]["problem"], Value::Null);
+}

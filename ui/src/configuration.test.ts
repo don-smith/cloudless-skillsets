@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import uiContract from "../../ui-contract.json";
 import { mount } from "./index";
+import { PACKAGE_STYLES } from "./styles";
 
 function fakeClient() {
   return createFakePackageClient({
@@ -40,7 +41,7 @@ describe("Configuration (settings view)", () => {
     const headings = [...page.querySelectorAll("h2")].map((node) => node.textContent);
     expect(headings).toEqual([
       "Recommended layout",
-      "Keep each skill self-contained",
+      "Keep references inside the set",
       "What Skill Sets reads",
       "Bringing skills from outside Cloudless",
     ]);
@@ -65,18 +66,50 @@ describe("Configuration (settings view)", () => {
     await unmount();
   });
 
-  it("says skills are self-contained and why ../ paths break", async () => {
+  it("lets a skill refer to a sibling skill, and never to a folder that isn't a skill", async () => {
     const { root, unmount } = mountView("settings");
     await settle();
     const text = root.querySelector(".skillsets-configuration")!.textContent!;
 
     expect(text).toContain("refers to its own files by paths relative to its own folder");
-    expect(text).toContain("Never use ../ to reach another skill or a shared folder.");
-    expect(text).toContain("Coding agents load a skill by linking its folder into their own skills folder, and ../ paths break through such links.");
-    expect(text).toContain("copy it into each skill that uses it, or make it a skill of its own");
+    expect(text).toContain("A skill may refer to another skill in the same set as ../<skill>/…");
+    expect(text).toContain("link every skill of the set under its own folder name");
+    expect(text).toContain("the link name must be the folder name");
+    expect(text).toContain("Never refer to a folder that isn't a skill, such as _shared/, or to anything outside the set.");
+    expect(text).toContain("belong in one skill that the others refer to with ../<skill>/…");
+    expect(text).not.toContain("Never use ../");
     expect(text).toContain("A folder under skills/ without a SKILL.md isn't a skill.");
+    expect(text).toContain("Skill Sets reads skills only from skills/<name>/SKILL.md");
     expect(text).toContain(".git is always ignored.");
     expect(text).toContain("runtime.guide");
+
+    await unmount();
+  });
+
+  it("gives the layout tree the full content width, with no fixed height", async () => {
+    const { root, unmount } = mountView("settings");
+    await settle();
+
+    const figure = root.querySelector("figure.configuration-layout")!;
+    const group = figure.closest("section")!;
+    expect(group.classList.contains("configuration-group--wide")).toBe(true);
+    expect(group.querySelector("h2")?.textContent).toBe("Recommended layout");
+    const others = [...root.querySelectorAll("section.configuration-group")].filter((node) => node !== group);
+    for (const other of others) expect(other.classList.contains("configuration-group--wide")).toBe(false);
+
+    const rule = (selector: string): string => {
+      const at = PACKAGE_STYLES.indexOf(`${selector} {`);
+      expect(at, selector).toBeGreaterThanOrEqual(0);
+      return PACKAGE_STYLES.slice(at, PACKAGE_STYLES.indexOf("}", at));
+    };
+    expect(rule(".configuration-group--wide")).toContain("grid-template-columns: 1fr");
+    expect(rule(".configuration-group--wide .configuration-group-body")).toContain("max-width: none");
+    const pre = rule(".configuration-layout pre");
+    expect(pre).toContain("width: max-content");
+    expect(pre).toContain("max-width: 100%");
+    expect(pre).toContain("overflow-x: auto");
+    expect(pre).toContain("overflow-y: hidden");
+    expect(pre).not.toMatch(/(^|[^-])height\s*:/);
 
     await unmount();
   });

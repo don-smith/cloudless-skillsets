@@ -580,6 +580,8 @@ pub struct SkillSetView {
     pub manifest_problems: Vec<String>,
     pub readme: Option<ReadmeView>,
     pub skills: Vec<SkillView>,
+    /// How many `SKILL.md` files lie outside `skills/<name>/SKILL.md`, which are not read.
+    pub outside_skills: u64,
 }
 
 /// Describes a skill set: its row, its README and its skills.
@@ -597,7 +599,7 @@ pub fn describe(store: &Mutex<Store>, id: &str) -> Result<SkillSetView, BackendE
         let files = store.files(id).map_err(|error| storage_error(&error))?;
         (row, files)
     };
-    let (readme, skills) = match &row.mapping {
+    let (readme, skills, outside_skills) = match &row.mapping {
         Some(mapping) if mapping.problem.as_deref() != Some("folder_missing") => {
             let root = Path::new(&mapping.folder);
             let readme = manifest::readme(root).map(|(markdown, truncated)| ReadmeView {
@@ -621,9 +623,10 @@ pub fn describe(store: &Mutex<Store>, id: &str) -> Result<SkillSetView, BackendE
                     })
                 })
                 .collect();
-            (readme, skills)
+            let outside = manifest::outside_skills(files.iter().map(|file| file.path.as_str()));
+            (readme, skills, u64::try_from(outside).unwrap_or(u64::MAX))
         }
-        _ => (None, Vec::new()),
+        _ => (None, Vec::new(), 0),
     };
     Ok(SkillSetView {
         id: row.id,
@@ -643,6 +646,7 @@ pub fn describe(store: &Mutex<Store>, id: &str) -> Result<SkillSetView, BackendE
             .unwrap_or_default(),
         readme,
         skills,
+        outside_skills,
     })
 }
 

@@ -203,9 +203,12 @@ export const PACKAGE_STYLES = `
   .configuration-group:first-child { border-top: 0; padding-top: .5rem; }
   .configuration-group-title { margin: 0 0 .35rem; font-size: 1rem; font-weight: 600; }
   .configuration-group-body { min-width: 0; max-width: 40rem; display: flex; flex-direction: column; gap: .8rem; }
-  .configuration-layout { margin: 0; display: flex; flex-direction: column; gap: .5rem; }
+  .configuration-group--wide { grid-template-columns: 1fr; gap: .75rem; }
+  .configuration-group--wide .configuration-group-body { max-width: none; }
+  .configuration-layout { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; }
   .configuration-layout pre {
-    margin: 0; padding: .75rem 1rem; overflow-x: auto;
+    margin: 0; padding: .75rem 1rem; box-sizing: border-box;
+    width: max-content; max-width: 100%; overflow-x: auto; overflow-y: hidden;
     border: 1px solid var(--cloudless-color-border); border-radius: 4px; background: var(--skillsets-tint);
     font-family: var(--cloudless-font-mono); font-size: .85rem; line-height: 1.5;
   }

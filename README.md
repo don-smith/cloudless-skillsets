@@ -57,8 +57,8 @@ Files are read from the mapped folder as it is now, the same files that agents o
 The guide opens by sending each kind of agent to its own part:
 
 - **An in-app Agent** reads skills one Port call at a time. When a skill says to run a script or command, it hands that step to you, with the exact command and where the skill is.
-- **An external coding agent** (Claude Code, Codex and others) uses a skill set like any other skills. It gets the folder paths from `skillset.list` and links each `skills/<name>/` folder into its harness's skill folder. It links, never copies, so new revisions reach it. It never replaces an entry it didn't make, asks you on a name clash, and checks the links again after a revision. Its edits show as edited and hold incoming revisions. Publishing stays your decision.
-- **Before you share a collection from outside Cloudless**, the guide's preparation pass has an external agent check the layout, the README, the frontmatter and `../` paths. It proposes moves and fixes, and changes nothing until you agree.
+- **An external coding agent** (Claude Code, Codex and others) uses a skill set like any other skills. It gets the folder paths from `skillset.list` and links every `skills/<name>/` folder of the set into its harness's skill folder, under its own folder name, so `../<skill>/` references between the set's skills keep working. It links, never copies, so new revisions reach it. It never replaces an entry it didn't make, asks you on a name clash, and checks the links again after a revision. Its edits show as edited and hold incoming revisions. Publishing stays your decision.
+- **Before you share a collection from outside Cloudless**, the guide's preparation pass has an external agent check the layout, the README, the frontmatter, and references to folders that aren't skills or to paths outside the set. It proposes moves and fixes, and changes nothing until you agree.
 
 ## Make a folder a skill set
 
@@ -71,12 +71,15 @@ my-skill-set/
   skills/
     <skill>/
       SKILL.md       one folder per skill
-      scripts/       kept inside the skill that uses them
+      scripts/       kept inside a skill
       references/
       assets/
 ```
 
-- Keep each skill self-contained. A skill refers to its own files by paths relative to its own folder, never with `../` into another skill or a shared folder. Coding agents load a skill by linking its folder into their own skills folder, and `../` paths break through such links. Copy a shared file into each skill that uses it, or make it a skill of its own.
+- Keep references inside the set. A skill refers to its own files by paths relative to its own folder, such as `scripts/check.sh`, and may refer to another skill in the same set as `../<skill>/…`.
+- Link every skill of the set under its own folder name: the link name must be the folder name. Coding agents load a skill set by linking each skill's folder into their own skills folder, and a `../<skill>/` path breaks when that skill isn't linked under its folder name.
+- Never refer to a folder that isn't a skill, such as `_shared/`, or to anything outside the set. Files that several skills share belong in one skill that the others refer to with `../<skill>/…`, not in a support folder.
+- Skill Sets reads skills only from `skills/<name>/SKILL.md`. When a folder has `SKILL.md` files anywhere else, such as `<name>/SKILL.md` at the top level, the skill set's page says how many it found (`.git` and ignored paths are never counted), and `skillset.list` reports `problem` as `skills_outside_layout` to agents.
 - A folder under `skills/` without a `SKILL.md` isn't a skill.
 - If you bring skills you've used with a coding agent outside Cloudless, ask that agent to review them against the `runtime.guide` Port before you share them.
 

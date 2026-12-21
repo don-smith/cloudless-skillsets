@@ -331,3 +331,28 @@ fn the_suggested_name_is_the_first_readme_heading_or_the_folder_name() {
     fs::write(root.join(README), format!("# {long}\n")).unwrap();
     assert_eq!(suggested_name(&root).chars().count(), MAX_NAME_CHARS);
 }
+
+#[test]
+fn skill_files_outside_the_layout_are_counted() {
+    let files = [
+        "README.md",
+        "skillset.json",
+        // Read as skills.
+        "skills/plan/SKILL.md",
+        "skills/verify/SKILL.md",
+        // A skill's own file that happens to be named SKILL.md, such as a template.
+        "skills/plan/templates/SKILL.md",
+        // Outside the layout: none of these is read.
+        "SKILL.md",
+        "review/SKILL.md",
+        "myflow/scope/SKILL.md",
+        "skills/SKILL.md",
+        "skills/group/inner/SKILL.md",
+        // Not named SKILL.md.
+        "notes/skill.md",
+        "review/SKILL.md.bak",
+    ];
+    assert_eq!(outside_skills(files), 5);
+    assert_eq!(outside_skills(["skills/plan/SKILL.md"]), 0);
+    assert_eq!(outside_skills(Vec::<&str>::new()), 0);
+}

@@ -390,6 +390,35 @@ pub struct Skill {
     pub problem: Option<&'static str>,
 }
 
+/// The skill file's name.
+pub const SKILL_FILE: &str = "SKILL.md";
+
+/// How many `SKILL.md` files among `files` (paths relative to the root, ignored paths already
+/// left out) Skill Sets does not read as skills: those outside `skills/<name>/SKILL.md`, such as
+/// `<name>/SKILL.md` at the top level. A `SKILL.md` deeper inside a skill's own folder is that
+/// skill's file, such as a template, and is not counted.
+#[must_use]
+pub fn outside_skills<'a>(files: impl IntoIterator<Item = &'a str>) -> usize {
+    let found: Vec<&str> = files
+        .into_iter()
+        .filter(|path| *path == SKILL_FILE || path.ends_with("/SKILL.md"))
+        .collect();
+    let skill_folder = |path: &str| -> Option<String> {
+        let folder = path.strip_prefix("skills/")?.strip_suffix("/SKILL.md")?;
+        (!folder.is_empty() && !folder.contains('/')).then(|| format!("skills/{folder}/"))
+    };
+    let skills: Vec<String> = found.iter().filter_map(|path| skill_folder(path)).collect();
+    found
+        .iter()
+        .filter(|path| skill_folder(path).is_none())
+        .filter(|path| {
+            !skills
+                .iter()
+                .any(|folder| path.starts_with(folder.as_str()))
+        })
+        .count()
+}
+
 /// The skills among `files` (paths relative to `root`), read from their `SKILL.md`, by path.
 #[must_use]
 pub fn skills<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Vec<Skill> {
