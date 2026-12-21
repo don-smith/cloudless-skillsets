@@ -305,3 +305,48 @@ export function splitText(split: Split, latest: RevisionRef): string {
   const stay = split.otherCount === 1 ? "it stays" : "they stay";
   return `The history split${at}. ${names(split.others.map((tip) => tip.publisher))} published on ${branches}. Everyone sees revision ${latest.number} by ${latest.publisher} as the latest; ${stay} in the list. ${resolve}`;
 }
+
+/** The Configuration page: the recommended skill set layout and how to keep skills portable. */
+export const CONFIGURATION_TEXT = Object.freeze({
+  label: "Skill set layout",
+  layout: {
+    title: "Recommended layout",
+    intro: "Lay out a skill set folder like this.",
+    caption: "The layout coding agents expect, and the one Skill Sets reads.",
+    tree: [
+      "my-skill-set/",
+      "  README.md          what the set is for, and who it's for",
+      "  skillset.json      created for you when you add the folder (name, description)",
+      "  skills/",
+      "    <skill>/",
+      "      SKILL.md       one folder per skill",
+      "      scripts/       kept inside the skill that uses them",
+      "      references/",
+      "      assets/",
+    ].join("\n"),
+  },
+  selfContained: {
+    title: "Keep each skill self-contained",
+    intro: "So a skill works wherever an agent loads it.",
+    body: [
+      "Each skill refers to its own files by paths relative to its own folder, such as scripts/check.sh. Never use ../ to reach another skill or a shared folder.",
+      "Coding agents load a skill by linking its folder into their own skills folder, and ../ paths break through such links.",
+      "If skills share a file, copy it into each skill that uses it, or make it a skill of its own.",
+    ],
+  },
+  reads: {
+    title: "What Skill Sets reads",
+    intro: "What counts as a skill, and what is left out.",
+    body: [
+      "A folder under skills/ without a SKILL.md isn't a skill.",
+      ".git is always ignored.",
+    ],
+  },
+  outside: {
+    title: "Bringing skills from outside Cloudless",
+    intro: "Skills you've used with a coding agent before.",
+    body: [
+      "Before you share them, ask that agent to review the collection against the Skill Sets guide for agents (the runtime.guide Port), and fix what it finds.",
+    ],
+  },
+});

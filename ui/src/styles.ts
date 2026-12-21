@@ -193,4 +193,21 @@ export const PACKAGE_STYLES = `
   .preview-name { font-weight: 600; }
   .preview-problems { margin: 0; padding-left: 1.2rem; color: var(--cloudless-color-danger); font-size: .85rem; }
   .git-warning { display: flex; gap: .4rem; align-items: flex-start; font-size: .85rem; }
+
+  /* Configuration (the settings view): groups laid out like the Package page's About tab. */
+  .skillsets-configuration { display: grid; padding: 0 0 clamp(1.25rem, 4vw, 3rem); }
+  .configuration-group {
+    display: grid; grid-template-columns: minmax(10rem, 1fr) minmax(0, 2.2fr); gap: 1rem 3rem;
+    padding-block: 2rem; border-top: 1px solid var(--cloudless-color-border);
+  }
+  .configuration-group:first-child { border-top: 0; padding-top: .5rem; }
+  .configuration-group-title { margin: 0 0 .35rem; font-size: 1rem; font-weight: 600; }
+  .configuration-group-body { min-width: 0; max-width: 40rem; display: flex; flex-direction: column; gap: .8rem; }
+  .configuration-layout { margin: 0; display: flex; flex-direction: column; gap: .5rem; }
+  .configuration-layout pre {
+    margin: 0; padding: .75rem 1rem; overflow-x: auto;
+    border: 1px solid var(--cloudless-color-border); border-radius: 4px; background: var(--skillsets-tint);
+    font-family: var(--cloudless-font-mono); font-size: .85rem; line-height: 1.5;
+  }
+  @media (max-width: 52rem) { .configuration-group { grid-template-columns: 1fr; gap: .75rem; } }
 `;

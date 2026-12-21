@@ -23,6 +23,7 @@ import type {
   SkillSetSummary,
   UiState,
 } from "./contract.generated";
+import { mountConfiguration } from "./configuration";
 import { renderMarkdown } from "./markdown";
 import { PACKAGE_STYLES } from "./styles";
 import {
@@ -152,8 +153,12 @@ const unmappedText = (lastFolder: string | null): string =>
  * It returns its unmount synchronously, before the first request answers, so the Shell can take
  * the mount down while a request is still in flight. The panel layout is remembered in the
  * Backend's memory through `skillsets.ui_state.*`, so it survives a Package switch.
+ *
+ * The `settings` view is the read-only Configuration page instead (`configuration.ts`).
  */
 export function mount(context: PackageMountContext): PackageUnmount {
+  // The Shell shows the settings view in the Package page's Configuration tab.
+  if (context.view === "settings") return mountConfiguration(context);
   const client = typedPackageClient<PackageContract>(context.client);
   const cleanupKit = installPackageUiKit(context.root);
   const cleanupStyles = adoptPackageStyles(context.root, PACKAGE_STYLES);

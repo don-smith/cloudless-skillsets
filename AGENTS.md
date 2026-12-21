@@ -72,9 +72,10 @@ Today the contract has `skillsets.list` (the skill sets this Installation knows)
 | `backend/src/main.rs` | Starts the Backend through the vendored SDK. Keep it thin. |
 | `backend/tests/` | Exercises Backend behavior through the SDK test harness, with no protocol frames. `tests/support/` scripts one Workspace (record log, blobs, principals) for any number of Installations; `two_installations.rs` shares, publishes and joins across two; `ports.rs` calls every Port per actor and checks each request and answer against `ports.json`. |
 | `ui/src/index.ts` | Mounts the Package UI, with its SDK panel layout, and communicates through the supplied `PackageClient`. |
+| `ui/src/configuration.ts` | The `settings` view (the manifest declares `"views": ["settings"]`), shown in the Package page's Configuration tab: the recommended skill set layout and the self-contained-skills guidance. Read-only; it sends no requests. |
 | `ui/src/styles.ts` | Holds this Package's CSS, adopted into the mount and removed on unmount. |
 | `ui/src/markdown.ts` | Renders README Markdown with `markdown-it`, raw HTML off, links limited to http, https and relative. |
-| `ui/src/text.ts` | The sentences for refusals and problems. |
+| `ui/src/text.ts` | The sentences for refusals and problems, and the Configuration page's text. |
 | `ui/src/contract.generated.ts` | Generated request and response types. Regenerate it; never edit it. |
 | `ui/src/index.test.ts` | Exercises UI behavior with the UI SDK's fake Package client. |
 | `scripts/build-package.mjs`, `scripts/targets.mjs` | Build for this machine's native target only, and refuse any other. |

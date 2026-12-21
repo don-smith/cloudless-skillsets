@@ -56,6 +56,24 @@ Files are read from the mapped folder as it is now, the same files that agents o
 
 ## Make a folder a skill set
 
+Lay out a skill set like this. It is the layout coding agents expect, and the one Skill Sets reads. The Package page's **Configuration** tab shows it too.
+
+```text
+my-skill-set/
+  README.md          what the set is for, and who it's for
+  skillset.json      created for you when you add the folder (name, description)
+  skills/
+    <skill>/
+      SKILL.md       one folder per skill
+      scripts/       kept inside the skill that uses them
+      references/
+      assets/
+```
+
+- Keep each skill self-contained. A skill refers to its own files by paths relative to its own folder, never with `../` into another skill or a shared folder. Coding agents load a skill by linking its folder into their own skills folder, and `../` paths break through such links. Copy a shared file into each skill that uses it, or make it a skill of its own.
+- A folder under `skills/` without a `SKILL.md` isn't a skill.
+- If you bring skills you've used with a coding agent outside Cloudless, ask that agent to review them against the `runtime.guide` Port before you share them.
+
 A skill set folder needs two files at the top:
 
 - `skillset.json`, with a `name` of 1 to 80 characters. It can also have a `description` and `ignore` patterns:
