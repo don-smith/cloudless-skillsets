@@ -71,7 +71,7 @@ Each skill is a folder `<folder>/skills/<name>/` with a `SKILL.md`. Call `skill.
 Link each `<folder>/skills/<name>/` folder into your harness's skill folder with a symbolic link. For Claude Code, that is `~/.claude/skills/<name>` for the person, or `.claude/skills/<name>` in a project. For another harness, use that harness's own skill folder.
 
 - Link, never copy. A copy does not get new revisions.
-- Never replace an existing entry in the harness's skill folder. Never link over a file, folder or link that you did not make.
+- Never replace an existing entry in the harness's skill folder. Never link over a file, folder or link that you did not make. A link that already points at the same `<folder>/skills/<name>/` is already in place: keep it.
 - When a name is already in use, or two skill sets have a skill with the same name, ask the person which one to link. Never pick one yourself.
 
 ### After a revision
@@ -84,9 +84,13 @@ The links point at the mapped folder. When you or the person change a file there
 
 Cloudless does not run scripts. Your harness and the person decide whether a skill's scripts run.
 
+A script run through a link runs in the mapped folder. Anything it writes there, such as `__pycache__/` or output files, also makes the skill set edited. Write output outside the skill set, or ask the person to add `ignore` patterns to `skillset.json`.
+
 ## Prepare a skill collection used outside Cloudless
 
-Do this when the person brings skills they used with a coding agent outside Cloudless, and asks you to review them before they share the skill set. Work in the mapped folder.
+Do this when the person brings skills they used with a coding agent outside Cloudless, and asks you to review them before they share the skill set. Work in the mapped folder. If `skillset.list` has no `folder` for it, ask the person to add the folder on the Skill Sets page first; it stays private until they share it.
+
+Change nothing until the person approves your proposal (step 6).
 
 The recommended layout:
 
@@ -103,7 +107,7 @@ The recommended layout:
 Each skill keeps its scripts, references and assets inside its own folder.
 
 1. Compare the folder with the recommended layout. List each difference.
-2. Read `README.md`. Write it if it is missing, or improve it: what the skill set is for, who it is for, and its skills.
+2. Read `README.md`. Draft one if it is missing, or draft improvements: what the skill set is for, who it is for, and its skills. Do not write it yet; it is part of the proposal in step 6.
 3. Make each skill self-contained. No `../`: a skill refers to its own files only by paths relative to its own folder, such as `scripts/check.sh`. Your harness gives a skill an absolute base folder, which is the link. Some tools, such as Node, resolve `..` in the path text, so `<base>/../_shared/x.mjs` points next to the link, not into the skill set. Find:
    - `../` in any file of a skill;
    - shared folders such as `_shared/` that more than one skill uses;

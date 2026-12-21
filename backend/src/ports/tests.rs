@@ -74,6 +74,9 @@ fn the_guide_sends_each_kind_of_agent_to_its_section() {
         "frontmatter",
         "_shared/",
         "approval",
+        "Change nothing until the person approves",
+        "Do not write it yet",
+        "makes the skill set edited",
         "Publishing is the person's decision",
     ] {
         assert!(guide.contains(needle), "the guide lacks {needle:?}");

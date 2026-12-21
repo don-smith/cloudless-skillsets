@@ -64,7 +64,7 @@
     "identity": "team.cloudless.skillsets", "major": 1, "minor": 0,
     "description": "Skill sets: folders of agent skills, scripts and assets, private or shared with the Workspace. Agents find a skill, read its SKILL.md and files, and list revisions. The local Person can also publish a revision.",
     "ports": [
-      { "name": "runtime.guide", "kind": "query", "description": "Read the Skill Sets guide: what skill sets are, how to find and read a skill, what to do when several skill sets have a skill with the same name, and the limits.",
+      { "name": "runtime.guide", "kind": "query", "description": "Read the Skill Sets guide: what skill sets are, how to find and read a skill, how an external coding agent installs a skill set in its harness (link, never copy), how to prepare a skill collection used outside Cloudless, what to do when several skill sets have a skill with the same name, and the limits.",
         "request": { "type": "object", "additionalProperties": false },
         "response": { "type": "object", "additionalProperties": false, "required": ["markdown"], "properties": {
           "markdown": { "type": "string", "maxLength": 32768 }
