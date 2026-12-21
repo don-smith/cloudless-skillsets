@@ -107,6 +107,7 @@ pub fn list(
             edited: false,
             split: projection.history(id).split(),
             outside_skills: 0,
+            misnamed_skills: 0,
         });
     }
     local.sort_by(|a, b| {
@@ -384,6 +385,7 @@ pub fn available_detail(inner: &Inner, skill_set_id: &str) -> Option<SkillSetVie
         readme: None,
         skills: Vec::new(),
         outside_skills: 0,
+        misnamed_skills: 0,
     })
 }
 

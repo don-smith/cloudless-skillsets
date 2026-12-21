@@ -12,16 +12,7 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", 
 
 /** One group: its title and a short intro on the left, its content on the right. */
 function group(title: string, intro: string, ...content: HTMLElement[]): HTMLElement {
-  return groupOf("configuration-group", title, intro, content);
-}
-
-/** A group whose content spans the full width below its title, for content that needs room. */
-function wideGroup(title: string, intro: string, ...content: HTMLElement[]): HTMLElement {
-  return groupOf("configuration-group configuration-group--wide", title, intro, content);
-}
-
-function groupOf(className: string, title: string, intro: string, content: readonly HTMLElement[]): HTMLElement {
-  const section = element("section", className);
+  const section = element("section", "configuration-group");
   const heading = element("h2", "configuration-group-title", title);
   heading.id = `configuration-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
   section.setAttribute("aria-labelledby", heading.id);
@@ -52,7 +43,7 @@ export function mountConfiguration(context: PackageMountContext): PackageUnmount
   const page = element("article", "skillsets-configuration");
   page.setAttribute("aria-label", text.label);
   page.append(
-    wideGroup(text.layout.title, text.layout.intro, figure),
+    group(text.layout.title, text.layout.intro, figure, ...paragraphs(text.layout.notes)),
     group(text.selfContained.title, text.selfContained.intro, ...paragraphs(text.selfContained.body)),
     group(text.reads.title, text.reads.intro, ...paragraphs(text.reads.body)),
     group(text.outside.title, text.outside.intro, ...paragraphs(text.outside.body)),

@@ -2,7 +2,9 @@
  * This Package's own CSS, adopted into the mount's shadow root and removed on unmount.
  *
  * Colors come only from the Cloudless theme tokens. Highlights use a neutral tint of the text
- * color, never a colored background; the accent color marks only borders.
+ * color. The accent color marks borders, the sharing icon and the checkbox's check, and fills only
+ * the one primary button of a view (the UI kit's cloudless-control--primary, as in the other
+ * Packages). Nothing is blue.
  */
 export const PACKAGE_STYLES = `
   /* The Frame host has min-height, not a definite height; size this Package to its viewport. */
@@ -89,7 +91,7 @@ export const PACKAGE_STYLES = `
   .empty-state { display: grid; gap: .4rem; max-width: 34rem; padding: 2rem 0; }
   .empty-state h2 { font-size: 1rem; }
 
-  /* Buttons: never a colored background. */
+  /* Icon buttons: never a colored background. */
   .icon-button {
     display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0;
     border: 1px solid transparent; border-radius: 4px; background: none;
@@ -105,6 +107,8 @@ export const PACKAGE_STYLES = `
     color: var(--cloudless-color-text-muted); font-size: .66rem; font-weight: 600;
   }
   .badge--warn { border-color: var(--cloudless-color-danger); color: var(--cloudless-color-danger); }
+  /* The sharing mark, as the Exhibits Package draws it: a 16-pixel icon in the accent color. */
+  .shared-icon { display: inline-flex; width: 16px; height: 16px; flex: none; color: var(--cloudless-color-accent); }
   .tag {
     display: inline-block; margin-left: .35rem; padding: 0 .3rem; border: 1px solid currentColor;
     font-size: .62rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap;
@@ -144,13 +148,21 @@ export const PACKAGE_STYLES = `
   .readme table { border-collapse: collapse; }
   .readme th, .readme td { border: 1px solid var(--cloudless-color-border); padding: .2rem .4rem; }
   .md-image { color: var(--cloudless-color-text-muted); font-style: italic; }
-  .skills { margin-top: 1.2rem; padding-top: .8rem; border-top: 1px solid var(--cloudless-color-border); }
-  .skills h2 { font-size: .95rem; margin-bottom: .4rem; }
-  .skill-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
-  .skill-name { font-weight: 600; }
-  .skill-path { color: var(--cloudless-color-text-muted); font-family: var(--cloudless-font-mono); font-size: .75rem; }
-  .skill-description { color: var(--cloudless-color-text-muted); font-size: .85rem; }
-  .skill-problem { color: var(--cloudless-color-danger); font-size: .8rem; }
+
+  /* Skills: like a Configuration group, the name on the left and the description on the right.
+     The two parts wrap into one column when the main view is narrow. */
+  .skill-list { list-style: none; margin: 0; padding: 0; max-width: 60rem; }
+  .skill-row {
+    display: flex; flex-wrap: wrap; gap: .4rem 3rem;
+    padding-block: 1.1rem; border-top: 1px solid var(--cloudless-color-border);
+  }
+  .skill-row:first-child { border-top: 0; padding-top: .5rem; }
+  .skill-head { flex: 1 1 10rem; min-width: 0; display: flex; flex-direction: column; gap: .2rem; }
+  .skill-body { flex: 2.2 1 18rem; min-width: 0; display: flex; flex-direction: column; gap: .3rem; overflow-wrap: anywhere; }
+  .skill-name { font-weight: 600; overflow-wrap: anywhere; }
+  .skill-path { color: var(--cloudless-color-text-muted); font-family: var(--cloudless-font-mono); font-size: .75rem; overflow-wrap: anywhere; }
+  .skill-description { line-height: 1.5; }
+  .skill-problem { color: var(--cloudless-color-danger); font-size: .85rem; }
 
   /* Files */
   .file-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
@@ -169,7 +181,26 @@ export const PACKAGE_STYLES = `
   .foot--warn { color: var(--cloudless-color-danger); }
 
   /* Settings */
-  .switch-row { display: flex; gap: .6rem; align-items: flex-start; padding-bottom: 1rem; }
+  .switch-row { display: flex; gap: .6rem; align-items: flex-start; padding-bottom: 1rem; cursor: pointer; }
+  /* A checkbox drawn with theme colors: an empty square when off, an accent check when on. */
+  .skillsets-check {
+    appearance: none; -webkit-appearance: none; flex: none; position: relative;
+    width: 1.15rem; height: 1.15rem; margin: .1rem 0 0;
+    border: 1.5px solid var(--cloudless-color-text-muted); border-radius: 3px;
+    background: var(--cloudless-color-background); cursor: pointer;
+  }
+  .skillsets-check::before {
+    content: ""; position: absolute; left: .33rem; top: .1rem; width: .3rem; height: .6rem;
+    border: solid var(--cloudless-color-accent); border-width: 0 2px 2px 0;
+    transform: rotate(45deg); opacity: 0;
+  }
+  .skillsets-check:checked { border-color: var(--cloudless-color-accent); }
+  .skillsets-check:checked::before { opacity: 1; }
+  .skillsets-check:hover:not(:disabled) { border-color: var(--cloudless-color-text); }
+  .skillsets-check:checked:hover:not(:disabled) { border-color: var(--cloudless-color-accent); }
+  .skillsets-check:focus-visible { outline: 2px solid var(--cloudless-color-focus); outline-offset: 2px; }
+  .skillsets-check:disabled { opacity: .5; cursor: default; }
+  /* Settings end */
   .setting-row {
     display: flex; justify-content: space-between; align-items: center; gap: 1rem;
     padding: 1rem 0; border-top: 1px solid var(--cloudless-color-border);
@@ -203,8 +234,6 @@ export const PACKAGE_STYLES = `
   .configuration-group:first-child { border-top: 0; padding-top: .5rem; }
   .configuration-group-title { margin: 0 0 .35rem; font-size: 1rem; font-weight: 600; }
   .configuration-group-body { min-width: 0; max-width: 40rem; display: flex; flex-direction: column; gap: .8rem; }
-  .configuration-group--wide { grid-template-columns: 1fr; gap: .75rem; }
-  .configuration-group--wide .configuration-group-body { max-width: none; }
   .configuration-layout { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; }
   .configuration-layout pre {
     margin: 0; padding: .75rem 1rem; box-sizing: border-box;

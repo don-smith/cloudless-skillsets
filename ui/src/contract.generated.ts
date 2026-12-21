@@ -205,6 +205,7 @@ export type SkillSetDetail = {
   readonly "id": SkillSetId;
   readonly "lastFolder": string | null;
   readonly "manifestProblems": readonly ManifestProblem[];
+  readonly "misnamedSkills": number;
   readonly "name": string;
   readonly "outsideSkills": number;
   readonly "problem": FolderProblem | null;

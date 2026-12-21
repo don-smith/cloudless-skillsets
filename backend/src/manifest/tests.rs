@@ -356,3 +356,31 @@ fn skill_files_outside_the_layout_are_counted() {
     assert_eq!(outside_skills(["skills/plan/SKILL.md"]), 0);
     assert_eq!(outside_skills(Vec::<&str>::new()), 0);
 }
+
+#[test]
+fn skill_files_named_in_the_wrong_case_are_counted() {
+    let files = [
+        "README.md",
+        "skillset.json",
+        "skills/plan/SKILL.md",
+        // A skill's own file in its own subfolder, such as a template: not counted.
+        "skills/plan/templates/skill.md",
+        // Named in the wrong case, in the layout or outside it.
+        "skills/review/skill.md",
+        "skills/scope/Skill.md",
+        "notes/skill.md",
+        "skill.md",
+        "skills/plan/skill.MD",
+        // Right name, or another name.
+        "skills/verify/SKILL.md",
+        "review/SKILL.md",
+        "notes/skills.md",
+        "notes/myskill.md",
+        "notes/skill.md.bak",
+    ];
+    assert_eq!(misnamed_skills(files), 5);
+    assert_eq!(misnamed_skills(["skills/plan/SKILL.md"]), 0);
+    assert_eq!(misnamed_skills(Vec::<&str>::new()), 0);
+    // A wrong-case file is not also counted as outside the layout, and is never read as a skill.
+    assert_eq!(outside_skills(["notes/skill.md", "skills/a/skill.md"]), 0);
+}

@@ -38,9 +38,11 @@ import {
   incomingChangeText,
   joinProgressText,
   localChangeText,
+  misnamedSkillsText,
   nameProblem,
   outsideSkillsText,
   overwriteText,
+  PAGE_TEXT,
   pathExistsText,
   plural,
   refusalText,
@@ -60,6 +62,7 @@ export const UI_STATE_MAX_BYTES = 16_384;
 /** The tabs of a selected skill set, in order. */
 export const TABS = Object.freeze([
   { id: "readme", label: "README" },
+  { id: "skills", label: PAGE_TEXT.skillsTab },
   { id: "files", label: "Files" },
   { id: "revisions", label: "Revisions" },
   { id: "settings", label: "Settings" },
@@ -82,6 +85,21 @@ function icon(path: string): SVGElement {
 const closeIcon = (): SVGElement => icon("M4 4l8 8M12 4l-8 8");
 const plusIcon = (): SVGElement => icon("M8 3v10M3 8h10");
 
+/** The sharing mark the Exhibits Package uses for a shared item: a cloud with a check, 16 pixels. */
+function sharedMark(): HTMLElement {
+  const mark = element("span", "shared-icon");
+  mark.setAttribute("role", "img");
+  mark.setAttribute("aria-label", PAGE_TEXT.sharedMark);
+  mark.title = PAGE_TEXT.sharedMark;
+  const drawing = svg("svg", {
+    viewBox: "0 0 24 24", width: "16", height: "16", fill: "none", stroke: "currentColor", "stroke-width": "2",
+    "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false",
+  });
+  drawing.append(svg("path", { d: "M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" }), svg("path", { d: "m9 14 2 2 4-4" }));
+  mark.append(drawing);
+  return mark;
+}
+
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (className !== "") node.className = className;
@@ -89,7 +107,11 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", 
   return node;
 }
 
-function button(label: string, onClick: () => void, className = "cloudless-control cloudless-control--secondary"): HTMLButtonElement {
+/** The button styles the other Packages use: one primary (accent) button per view, the rest secondary. */
+const PRIMARY = "cloudless-control cloudless-control--primary";
+const SECONDARY = "cloudless-control cloudless-control--secondary";
+
+function button(label: string, onClick: () => void, className = SECONDARY): HTMLButtonElement {
   const node = element("button", className, label);
   node.type = "button";
   node.addEventListener("click", onClick);
@@ -141,14 +163,14 @@ const SKILL_PROBLEM_TEXT = {
   unreadable: "SKILL.md cannot be read.",
 } as const;
 
-const DANGER = "cloudless-control cloudless-control--secondary is-danger";
+const DANGER = `${SECONDARY} is-danger`;
 
 const unmappedText = (lastFolder: string | null): string =>
   lastFolder === null ? "Not mapped to a folder." : `Not mapped to a folder. The files are still in ${lastFolder}.`;
 
 /**
  * Mounts the Skill Sets page, layout A: the skill sets in a left panel, and the selected one in
- * the main view with its header, a message area and the README, Files, Revisions and Settings
+ * the main view with its header, a message area and the README, Skills, Files, Revisions and Settings
  * tabs. The + in the panel header adds a skill set from a folder.
  *
  * It returns its unmount synchronously, before the first request answers, so the Shell can take
@@ -248,7 +270,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
       "cloudless-help",
       "A skill set is a folder of agent skills, scripts and assets, with a skillset.json and a README.md at the top. Once you add one, it is listed here.",
     ),
-    button("Add a skill set", () => openAdd(null, "")),
+    button("Add a skill set", () => openAdd(null, ""), PRIMARY),
   );
 
   main.append(header, messages, dialogPanel, addPanel, joinPanel, tabs, tabPanel, empty);
@@ -293,6 +315,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
     else if (skillSet.folder === null) badge("No folder", "badge--muted");
     else if (skillSet.problem === "folder_missing") badge("Folder missing", "badge--warn");
     else if (skillSet.problem !== null) badge("Needs attention", "badge--warn");
+    else if (skillSet.sharing === "shared") row.append(sharedMark());
     else badge(SHARING_LABEL[skillSet.sharing], "badge--muted");
     if (skillSet.incoming === "held") badge("Held", "badge--warn");
     else if (skillSet.incoming === "needs_ack") badge("Scripts", "badge--warn");
@@ -345,21 +368,26 @@ export function mount(context: PackageMountContext): PackageUnmount {
     if (selected.readme.truncated) {
       parts.push(element("p", "cloudless-help", "README.md is longer than 256 KiB; the rest is not shown."));
     }
-    if (selected.skills.length > 0) {
-      const section = element("section", "skills");
-      section.append(element("h2", "", `Skills (${selected.skills.length})`));
-      const items = element("ul", "skill-list");
-      for (const skill of selected.skills) {
-        const item = element("li");
-        item.append(element("span", "skill-name", skill.name), " ", element("code", "skill-path", skill.path));
-        if (skill.description !== null) item.append(element("p", "skill-description", skill.description));
-        if (skill.problem !== null) item.append(element("p", "skill-problem", SKILL_PROBLEM_TEXT[skill.problem]));
-        items.append(item);
-      }
-      section.append(items);
-      parts.push(section);
-    }
     return parts;
+  };
+
+  // ----- Skills -----
+  /** Each skill like a Configuration group: its name on the left, its description on the right. */
+  const renderSkills = (selected: SkillSetDetail): HTMLElement[] => {
+    if (selected.folder === null) return [element("p", "cloudless-help", unmappedText(selected.lastFolder))];
+    if (selected.skills.length === 0) return [element("p", "cloudless-help", PAGE_TEXT.noSkills)];
+    const items = element("ul", "skill-list");
+    for (const skill of selected.skills) {
+      const item = element("li", "skill-row");
+      const head = element("div", "skill-head");
+      head.append(element("span", "skill-name", skill.name), element("code", "skill-path", skill.path));
+      const body = element("div", "skill-body");
+      if (skill.description !== null) body.append(element("p", "skill-description", skill.description));
+      if (skill.problem !== null) body.append(element("p", "skill-problem", SKILL_PROBLEM_TEXT[skill.problem]));
+      item.append(head, body);
+      items.append(item);
+    }
+    return [items];
   };
 
   // ----- Files -----
@@ -467,7 +495,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
   // ----- Settings -----
   const renderSettings = (selected: SkillSetDetail): HTMLElement[] => {
     const agent = element("label", "switch-row");
-    const checkbox = element("input");
+    const checkbox = element("input", "skillsets-check");
     checkbox.type = "checkbox";
     checkbox.checked = selected.agentEnabled;
     checkbox.addEventListener("change", () => {
@@ -545,9 +573,8 @@ export function mount(context: PackageMountContext): PackageUnmount {
           : "Private to you. Only agents on this computer can use it.",
       ),
     );
+    // Read-only: Share and Publish are at the top right.
     sharingRow.append(sharingText);
-    const action = sharingAction(selected);
-    if (action !== null) sharingRow.append(action);
     parts.push(sharingRow);
     return parts;
   };
@@ -566,7 +593,8 @@ export function mount(context: PackageMountContext): PackageUnmount {
       ),
     );
     const chooseRow = element("div", "add-row");
-    const chooseButton = button("Choose folder…", () => void choose());
+    // Choosing the folder is the next step until there is a preview; then adding it is.
+    const chooseButton = button("Choose folder…", () => void choose(), state.preview === null ? PRIMARY : SECONDARY);
     chooseButton.disabled = state.busy;
     chooseRow.append(chooseButton);
     const field = element("label", "cloudless-field add-path", "Folder path");
@@ -627,7 +655,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
       }
       if (found.gitRoot !== null) {
         const warning = element("label", "git-warning");
-        const confirm = element("input");
+        const confirm = element("input", "skillsets-check");
         confirm.type = "checkbox";
         confirm.checked = state.confirmGit;
         confirm.addEventListener("change", () => {
@@ -640,7 +668,11 @@ export function mount(context: PackageMountContext): PackageUnmount {
       addPanel.append(summary);
     }
     const actions = element("div", "add-row");
-    const create = button(state.skillSetId === null ? "Add skill set" : "Map folder", () => void createSkillSet());
+    const create = button(
+      state.skillSetId === null ? "Add skill set" : "Map folder",
+      () => void createSkillSet(),
+      state.preview === null ? SECONDARY : PRIMARY,
+    );
     // A disabled button always says why, next to it.
     const reason = element("p", "cloudless-help add-reason");
     reason.id = "add-reason";
@@ -709,22 +741,22 @@ export function mount(context: PackageMountContext): PackageUnmount {
   const sharingState = (selected: SkillSetDetail): Sharing["state"] =>
     sharing !== null && detail?.id === selected.id ? sharing.state : "private";
 
-  /** Share or Publish, when this skill set can do one now. */
-  const sharingAction = (selected: SkillSetDetail): HTMLButtonElement | null => {
+  /** Share or Publish, when this skill set can do one now, in the given style. */
+  const sharingAction = (selected: SkillSetDetail, className = SECONDARY): HTMLButtonElement | null => {
     if (sharing === null || !sharing.enabled || sharing.publication !== null || sharing.join !== null) return null;
     if (selected.folder === null || selected.problem !== null || dialog !== null) return null;
     if (sharing.state === "private") {
       return button("Share…", () => {
         dialog = { kind: "share", busy: false };
         render();
-      });
+      }, className);
     }
     if (sharing.state === "shared") {
       return button("Publish…", () => {
         dialog = { kind: "publish", summary: "", busy: false };
         render();
         dialogPanel.querySelector<HTMLInputElement>("input.cloudless-input")?.focus();
-      });
+      }, className);
     }
     return null;
   };
@@ -760,7 +792,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
           "Everyone in this Workspace gets a copy of every file, signed with your key. Sharing can't be undone. Members keep every revision they receive. You can stop publishing later.",
         ),
       );
-      const confirm = button("Share", () => void share(selected.id), "cloudless-control");
+      const confirm = button("Share", () => void share(selected.id), PRIMARY);
       confirm.disabled = open.busy;
       actions.append(cancel, confirm);
     } else if (open.kind === "review" || open.kind === "overwrite") {
@@ -784,7 +816,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
       input.placeholder = "What changed, in one line";
       input.setAttribute("aria-label", "Summary");
       const count = element("span", "cloudless-help summary-count");
-      const publish = button("Publish", () => void publishRevision(selected.id), "cloudless-control");
+      const publish = button("Publish", () => void publishRevision(selected.id), PRIMARY);
       const update = () => {
         const length = [...open.summary.trim()].length;
         count.textContent = `${[...open.summary].length} / ${SUMMARY_MAX_CHARS}`;
@@ -869,7 +901,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
         "cloudless-help",
         "Open the files in your editor to read them in full. The revision is not applied until you acknowledge it.",
       ));
-      const confirm = button("Acknowledge and apply", () => void acknowledge(selected.id, review.revisionId), "cloudless-control");
+      const confirm = button("Acknowledge and apply", () => void acknowledge(selected.id, review.revisionId), PRIMARY);
       confirm.disabled = open.busy;
       actions.append(notNow, confirm);
       return;
@@ -957,7 +989,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
       ),
     );
     const chooseRow = element("div", "add-row");
-    const chooseButton = button("Choose folder…", () => void choose());
+    const chooseButton = button("Choose folder…", () => void choose(), state.review === null ? PRIMARY : SECONDARY);
     chooseButton.disabled = state.busy;
     chooseRow.append(chooseButton);
     const field = element("label", "cloudless-field add-path", "Folder path");
@@ -1036,7 +1068,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
       }
       if (review.gitRoot !== null) {
         const warning = element("label", "git-warning");
-        const confirm = element("input");
+        const confirm = element("input", "skillsets-check");
         confirm.type = "checkbox";
         confirm.checked = state.confirmGit;
         confirm.addEventListener("change", () => {
@@ -1049,7 +1081,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
       joinPanel.append(box);
     }
     const actions = element("div", "add-row");
-    const join = button("Join and download", () => void startJoin(), "cloudless-control");
+    const join = button("Join and download", () => void startJoin(), review === null ? SECONDARY : PRIMARY);
     join.disabled = state.busy || review === null || (review.gitRoot !== null && !state.confirmGit);
     actions.append(button("Cancel", () => closeJoin()), join);
     joinPanel.append(actions);
@@ -1070,7 +1102,6 @@ export function mount(context: PackageMountContext): PackageUnmount {
     const publish = sharing.onLatest ? sharingAction(selected) : null;
     if (publish !== null) {
       publish.textContent = "Publish on top";
-      publish.className = "cloudless-control";
       actions.push(publish);
     }
     stateMessage(
@@ -1160,7 +1191,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
             key,
             `${from} changes scripts. It was sent ${formatTime(revision.sentAt)}. Review it before it's applied to ${folder}.`,
             "warning",
-            [button("Review script changes", () => void openIncoming(selected.id, "review"), "cloudless-control")],
+            [button("Review script changes", () => void openIncoming(selected.id, "review"), PRIMARY)],
           );
           return;
         case "applying":
@@ -1174,7 +1205,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
           return;
         case "failed": {
           const where = incoming.errorPath === null ? "A file" : incoming.errorPath;
-          const tryAgain = button("Try again", () => void dismissApply(selected.id));
+          const tryAgain = button("Try again", () => void dismissApply(selected.id), PRIMARY);
           if (incoming.errorCode === "path_exists") {
             // A file of the person's own: no overwrite is offered for it.
             stateMessage(
@@ -1213,7 +1244,6 @@ export function mount(context: PackageMountContext): PackageUnmount {
       const publish = sharingAction(selected);
       if (publish !== null) {
         publish.textContent = `Publish revision ${sharing.baseNumber + 1}`;
-        publish.className = "cloudless-control";
         actions.push(publish);
       }
       stateMessage(
@@ -1255,6 +1285,9 @@ export function mount(context: PackageMountContext): PackageUnmount {
     if (selected.folder !== null && selected.outsideSkills > 0) {
       stateMessage(`outside:${selected.outsideSkills}`, outsideSkillsText(selected.outsideSkills), "warning");
     }
+    if (selected.folder !== null && selected.misnamedSkills > 0) {
+      stateMessage(`misnamed:${selected.misnamedSkills}`, misnamedSkillsText(selected.misnamedSkills), "warning");
+    }
   };
 
   const renderMain = (): void => {
@@ -1287,7 +1320,7 @@ export function mount(context: PackageMountContext): PackageUnmount {
             joining = { skillSetId: summary.id, path: "", review: null, confirmGit: false, busy: false, error: "" };
             render();
             joinPanel.querySelector<HTMLInputElement>("input.cloudless-input")?.focus();
-          }));
+          }, PRIMARY));
         }
       } else if (summary.sharing === "shared") {
         const at = latest === null ? (summary.revision === null ? "" : ` · revision ${summary.revision}`) : ` · ${revisionByline(latest)}`;
@@ -1296,7 +1329,8 @@ export function mount(context: PackageMountContext): PackageUnmount {
         status.textContent = `Private · only you · ${summary.folder ?? "not mapped to a folder"}`;
       }
       if (selected !== null && !remote) {
-        const action = sharingAction(selected);
+        // The main action, unless an incoming revision's message holds the next step.
+        const action = sharingAction(selected, sharing?.incoming == null ? PRIMARY : SECONDARY);
         if (action !== null) headerActions.append(action);
       }
     }
@@ -1309,6 +1343,10 @@ export function mount(context: PackageMountContext): PackageUnmount {
       tabButton.classList.toggle("is-current", current);
       tabButton.setAttribute("aria-selected", String(current));
       tabButton.tabIndex = current ? 0 : -1;
+    }
+    const skillsButton = tabButtons.get("skills");
+    if (skillsButton !== undefined) {
+      skillsButton.textContent = selected?.folder == null ? PAGE_TEXT.skillsTab : `${PAGE_TEXT.skillsTab} (${selected.skills.length})`;
     }
     const filesButton = tabButtons.get("files");
     if (filesButton !== undefined) {
@@ -1324,11 +1362,13 @@ export function mount(context: PackageMountContext): PackageUnmount {
     }
     const content = tab === "readme"
       ? renderReadme(selected)
-      : tab === "files"
-        ? renderFiles(selected)
-        : tab === "revisions"
-          ? renderRevisions(selected)
-          : renderSettings(selected);
+      : tab === "skills"
+        ? renderSkills(selected)
+        : tab === "files"
+          ? renderFiles(selected)
+          : tab === "revisions"
+            ? renderRevisions(selected)
+            : renderSettings(selected);
     tabPanel.replaceChildren(...content);
   };
 

@@ -393,6 +393,25 @@ pub struct Skill {
 /// The skill file's name.
 pub const SKILL_FILE: &str = "SKILL.md";
 
+/// The skill folder `skills/<name>/` that `path` is the `SKILL.md` of, or `None`.
+fn skill_folder(path: &str) -> Option<String> {
+    let folder = path.strip_prefix("skills/")?.strip_suffix("/SKILL.md")?;
+    (!folder.is_empty() && !folder.contains('/')).then(|| format!("skills/{folder}/"))
+}
+
+/// The skill folders among `files`: each `skills/<name>/` that holds a `SKILL.md`.
+fn skill_folders(files: &[&str]) -> Vec<String> {
+    files.iter().filter_map(|path| skill_folder(path)).collect()
+}
+
+/// Whether `path` lies in a subfolder of one of `skills`, such as a skill's template.
+fn inside_a_skill(path: &str, skills: &[String]) -> bool {
+    skills.iter().any(|folder| {
+        path.strip_prefix(folder.as_str())
+            .is_some_and(|rest| rest.contains('/'))
+    })
+}
+
 /// How many `SKILL.md` files among `files` (paths relative to the root, ignored paths already
 /// left out) Skill Sets does not read as skills: those outside `skills/<name>/SKILL.md`, such as
 /// `<name>/SKILL.md` at the top level. A `SKILL.md` deeper inside a skill's own folder is that
@@ -403,11 +422,7 @@ pub fn outside_skills<'a>(files: impl IntoIterator<Item = &'a str>) -> usize {
         .into_iter()
         .filter(|path| *path == SKILL_FILE || path.ends_with("/SKILL.md"))
         .collect();
-    let skill_folder = |path: &str| -> Option<String> {
-        let folder = path.strip_prefix("skills/")?.strip_suffix("/SKILL.md")?;
-        (!folder.is_empty() && !folder.contains('/')).then(|| format!("skills/{folder}/"))
-    };
-    let skills: Vec<String> = found.iter().filter_map(|path| skill_folder(path)).collect();
+    let skills = skill_folders(&found);
     found
         .iter()
         .filter(|path| skill_folder(path).is_none())
@@ -416,6 +431,24 @@ pub fn outside_skills<'a>(files: impl IntoIterator<Item = &'a str>) -> usize {
                 .iter()
                 .any(|folder| path.starts_with(folder.as_str()))
         })
+        .count()
+}
+
+/// How many files among `files` are named `SKILL.md` in another case, such as `skill.md` or
+/// `Skill.md`, in the layout or outside it. Skill Sets does not read them, because harnesses
+/// expect `SKILL.md`; the page and the Ports' `skillset.list` (`problem: "skill_md_case"`) ask for
+/// a rename instead. A file in a subfolder of a skill, such as a template, is not counted.
+#[must_use]
+pub fn misnamed_skills<'a>(files: impl IntoIterator<Item = &'a str>) -> usize {
+    let files: Vec<&str> = files.into_iter().collect();
+    let skills = skill_folders(&files);
+    files
+        .iter()
+        .filter(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            name != SKILL_FILE && name.eq_ignore_ascii_case(SKILL_FILE)
+        })
+        .filter(|path| !inside_a_skill(path, &skills))
         .count()
 }
 

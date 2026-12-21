@@ -60,8 +60,16 @@ describe("Configuration (settings view)", () => {
       "references/",
       "assets/",
     ]) expect(tree).toContain(line);
-    expect(tree).toContain("what the set is for, and who it's for");
-    expect(tree).toContain("created for you when you add the folder");
+    expect(tree).toContain("what the set is for");
+    expect(tree).toContain("created when you add the folder");
+    expect(tree).not.toContain("(name, description)");
+    // Short enough for the right-hand column at normal widths.
+    for (const line of tree.split("\n")) expect(line.length, line).toBeLessThanOrEqual(48);
+
+    // The longer explanations are text below the box, not comments in the tree.
+    const notes = [...figure.parentElement!.querySelectorAll(":scope > p")].map((node) => node.textContent);
+    expect(notes.join(" ")).toContain("README.md says what the set is for, and who it's for.");
+    expect(notes.join(" ")).toContain("skillset.json holds the set's name and description.");
 
     await unmount();
   });
@@ -80,30 +88,32 @@ describe("Configuration (settings view)", () => {
     expect(text).not.toContain("Never use ../");
     expect(text).toContain("A folder under skills/ without a SKILL.md isn't a skill.");
     expect(text).toContain("Skill Sets reads skills only from skills/<name>/SKILL.md");
+    expect(text).toContain("The name must be SKILL.md in capitals. Skill Sets tells you about a skill.md, and doesn't read it.");
     expect(text).toContain(".git is always ignored.");
     expect(text).toContain("runtime.guide");
 
     await unmount();
   });
 
-  it("gives the layout tree the full content width, with no fixed height", async () => {
+  it("keeps the layout tree in the right-hand column, with no fixed height", async () => {
     const { root, unmount } = mountView("settings");
     await settle();
 
     const figure = root.querySelector("figure.configuration-layout")!;
     const group = figure.closest("section")!;
-    expect(group.classList.contains("configuration-group--wide")).toBe(true);
     expect(group.querySelector("h2")?.textContent).toBe("Recommended layout");
-    const others = [...root.querySelectorAll("section.configuration-group")].filter((node) => node !== group);
-    for (const other of others) expect(other.classList.contains("configuration-group--wide")).toBe(false);
+    // Heading and intro on the left, the tree on the right, like every other group.
+    expect(group.className).toBe("configuration-group");
+    expect(figure.parentElement?.classList.contains("configuration-group-body")).toBe(true);
+    expect(group.querySelector(".configuration-group-intro h2")).not.toBeNull();
+    expect(PACKAGE_STYLES).not.toContain("configuration-group--wide");
 
     const rule = (selector: string): string => {
       const at = PACKAGE_STYLES.indexOf(`${selector} {`);
       expect(at, selector).toBeGreaterThanOrEqual(0);
       return PACKAGE_STYLES.slice(at, PACKAGE_STYLES.indexOf("}", at));
     };
-    expect(rule(".configuration-group--wide")).toContain("grid-template-columns: 1fr");
-    expect(rule(".configuration-group--wide .configuration-group-body")).toContain("max-width: none");
+    expect(rule(".configuration-group")).toContain("grid-template-columns: minmax(10rem, 1fr) minmax(0, 2.2fr)");
     const pre = rule(".configuration-layout pre");
     expect(pre).toContain("width: max-content");
     expect(pre).toContain("max-width: 100%");

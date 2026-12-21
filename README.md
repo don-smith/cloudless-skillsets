@@ -80,6 +80,7 @@ my-skill-set/
 - Link every skill of the set under its own folder name: the link name must be the folder name. Coding agents load a skill set by linking each skill's folder into their own skills folder, and a `../<skill>/` path breaks when that skill isn't linked under its folder name.
 - Never refer to a folder that isn't a skill, such as `_shared/`, or to anything outside the set. Files that several skills share belong in one skill that the others refer to with `../<skill>/…`, not in a support folder.
 - Skill Sets reads skills only from `skills/<name>/SKILL.md`. When a folder has `SKILL.md` files anywhere else, such as `<name>/SKILL.md` at the top level, the skill set's page says how many it found (`.git` and ignored paths are never counted), and `skillset.list` reports `problem` as `skills_outside_layout` to agents.
+- The skill file must be named `SKILL.md`, in capitals, because harnesses expect that name. Skill Sets does not read a `skill.md` or `Skill.md`. The page asks you to rename it, and `skillset.list` reports `problem` as `skill_md_case` to agents.
 - A folder under `skills/` without a `SKILL.md` isn't a skill.
 - If you bring skills you've used with a coding agent outside Cloudless, ask that agent to review them against the `runtime.guide` Port before you share them.
 

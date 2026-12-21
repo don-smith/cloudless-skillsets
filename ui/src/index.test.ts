@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import type { IncomingReview, PackageContract, Preview, Review, Revision, Sharing, SkillSetDetail, SkillSetSummary, UiState } from "./contract.generated";
 import { mount } from "./index";
 import { renderMarkdown, safeLink } from "./markdown";
+import { PACKAGE_STYLES } from "./styles";
 import { refusalText, splitText } from "./text";
 
 const LIST = "skillsets.list";
@@ -80,6 +81,7 @@ function detailOf(summary: SkillSetSummary, overrides: Partial<SkillSetDetail> =
     readme: summary.folder === null ? null : { markdown: "# MyFlow\n\nFive **stages**.", truncated: false },
     skills: [],
     outsideSkills: 0,
+    misnamedSkills: 0,
     ...overrides,
   };
 }
@@ -212,13 +214,13 @@ describe("Skill Sets page", () => {
     expect(visible(".empty-state")).toBe(false);
 
     const tabs = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["README", "Files (4)", "Revisions", "Settings"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["README", "Skills (0)", "Files (4)", "Revisions", "Settings"]);
     expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
     expect(client.calls.filter(({ operation }) => operation === "skillset.get")).toEqual([
       { operation: "skillset.get", payload: { skillSetId: MYFLOW.id } },
     ]);
 
-    tabs[2]!.click();
+    tabs[3]!.click();
     expect(panelText()).toContain("Not shared yet");
 
     rows[1]!.click();
@@ -251,7 +253,7 @@ describe("Skill Sets page", () => {
         }),
       },
     });
-    const { root, unmount } = setup(client);
+    const { root, unmount, panelText } = setup(client);
     await settle();
 
     const readme = root.querySelector<HTMLElement>(".readme")!;
@@ -264,7 +266,9 @@ describe("Skill Sets page", () => {
     expect(readme.querySelector("a")?.getAttribute("rel")).toBe("noopener noreferrer");
     expect(readme.querySelector("img")).toBeNull();
     expect(readme.querySelector(".md-image")?.textContent).toBe("diagram");
-    expect(root.querySelector(".skills")?.textContent).toContain("Produce the plan.");
+    // The README tab shows only the README; the skills have their own tab.
+    expect(panelText()).not.toContain("Produce the plan.");
+    expect(root.querySelector(".skill-list")).toBeNull();
 
     await unmount();
   });
@@ -899,7 +903,7 @@ describe("Sharing", () => {
     });
     const { root, unmount, buttonNamed, main } = setup(client);
     await settle();
-    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedRevision 2");
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("Revision 2");
     expect(main().querySelector(".skill-set-status")?.textContent).toBe(
       "Shared with the Workspace · revision 2 by Ana · /home/someone/myflow",
     );
@@ -1131,7 +1135,7 @@ describe("Incoming revisions", () => {
     });
     const { root, unmount, buttonNamed, panelText } = setup(client);
     await settle();
-    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedHeldRevision 3");
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("HeldRevision 3");
     const note = root.querySelector<HTMLElement>(".message")!;
     expect(note.textContent).toContain("Revision 3 from Ana is waiting.");
     expect(note.textContent).toContain("isn't applied, because your copy has 2 unpublished edits. It also changes README.md, which you edited.");
@@ -1185,7 +1189,7 @@ describe("Incoming revisions", () => {
     });
     const { root, unmount, buttonNamed } = setup(client);
     await settle();
-    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedScriptsRevision 3");
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("ScriptsRevision 3");
     expect(root.querySelector(".message")?.textContent).toContain(
       "Revision 3 from Ana changes scripts.",
     );
@@ -1225,7 +1229,7 @@ describe("Incoming revisions", () => {
     expect(root.querySelector(".message")?.textContent).toContain(
       "Applying revision 3 from Ana: downloading files, 1 of 3.",
     );
-    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedApplyingRevision 3");
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("ApplyingRevision 3");
     sharing = { ...BEHIND, incoming: incoming("failed", { errorCode: "folder_changed", errorPath: "run.sh" }) };
     window.dispatchEvent(new Event("focus"));
     await settle();
@@ -1276,7 +1280,7 @@ describe("Incoming revisions", () => {
     });
     const { root, unmount, buttonNamed } = setup(client);
     await settle();
-    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedEditedRevision 2");
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("EditedRevision 2");
     expect(root.querySelector(".message")?.textContent).toContain(
       "Your copy differs from revision 2. 1 file edited, added or removed in /home/someone/myflow. Teammates won't get these until you publish.",
     );
@@ -1320,7 +1324,7 @@ describe("Split history", () => {
     });
     const { root, unmount, buttonNamed } = setup(client);
     await settle();
-    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedSplitRevision 2");
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SplitRevision 2");
     const note = root.querySelector<HTMLElement>(".message")!;
     expect(note.textContent).toContain(
       "The history split at revision 1. Ana and Ben both published revision 2 from it. Everyone sees Ben's as the latest; Ana's stays in the list. Publishing a new revision resolves the split.",
@@ -1365,7 +1369,7 @@ describe("Split history", () => {
     });
     const { root, unmount, buttonNamed } = setup(client);
     await settle();
-    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedHeldSplitRevision 2");
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("HeldSplitRevision 2");
     const notes = [...root.querySelectorAll<HTMLElement>(".message")].map((note) => note.textContent ?? "");
     expect(notes[0]).toContain("The history split at revision 1.");
     expect(notes[1]).toContain("Revision 2 from Ben is waiting.");
@@ -1393,7 +1397,7 @@ describe("Split history", () => {
     });
     const { root, unmount, openTab } = setup(client);
     await settle();
-    expect(root.querySelector(".list-row .badges")?.textContent).toBe("SharedRevision 3");
+    expect(root.querySelector(".list-row .badges")?.textContent).toBe("Revision 3");
     expect(root.querySelector(".message")).toBeNull();
     openTab("Revisions");
     const items = [...root.querySelectorAll<HTMLElement>(".revision")];
@@ -1415,5 +1419,231 @@ describe("Split history", () => {
     expect(splitText({ fromNumber: null, others: [ana], otherCount: 17 }, BEN)).toBe(
       "The history split. Ana published on 17 other branches. Everyone sees revision 2 by Ben as the latest; they stay in the list. Publishing a new revision closes the 16 newest branches; publish again to close the rest.",
     );
+  });
+});
+
+describe("Skills tab, sharing icon, buttons and settings", () => {
+  const SKILLS = [
+    { name: "plan", description: "Produce the plan.", path: "skills/plan", problem: null },
+    { name: "verify", description: null, path: "skills/verify", problem: "description_missing" as const },
+  ];
+  const sharedSummary: SkillSetSummary = { ...MYFLOW, sharing: "shared", revision: 2 };
+  const PRIMARY = "cloudless-control--primary";
+  const primaries = (root: ShadowRoot) =>
+    [...root.querySelectorAll<HTMLButtonElement>(`button.${PRIMARY}`)].filter((node) => node.closest("[hidden]") === null);
+
+  it("lists the skills in their own tab, with the count, name on the left and description on the right", async () => {
+    const client = fakeClient({
+      list: () => ({ skillSets: [MYFLOW] }),
+      requests: { "skillset.get": () => ({ skillSet: detailOf(MYFLOW, { skills: SKILLS }), sharing: PRIVATE }) },
+    });
+    const { root, unmount, openTab, panelText } = setup(client);
+    await settle();
+
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map((tab) => tab.textContent);
+    expect(tabs).toEqual(["README", "Skills (2)", "Files (4)", "Revisions", "Settings"]);
+    expect(panelText()).not.toContain("Produce the plan.");
+
+    openTab("Skills");
+    const rows = [...root.querySelectorAll<HTMLElement>('[role="tabpanel"] .skill-list > .skill-row')];
+    expect(rows).toHaveLength(2);
+    const [plan, verify] = rows;
+    expect(plan!.querySelector(".skill-head .skill-name")?.textContent).toBe("plan");
+    expect(plan!.querySelector(".skill-head .skill-path")?.textContent).toBe("skills/plan");
+    expect(plan!.querySelector(".skill-body .skill-description")?.textContent).toBe("Produce the plan.");
+    expect(verify!.querySelector(".skill-body .skill-description")).toBeNull();
+    expect(verify!.querySelector(".skill-body .skill-problem")?.textContent).toBe("SKILL.md front matter has no description.");
+
+    // Two columns that wrap into one on a narrow window, with room between the skills.
+    const rule = (selector: string): string => {
+      const at = PACKAGE_STYLES.indexOf(`${selector} {`);
+      expect(at, selector).toBeGreaterThanOrEqual(0);
+      return PACKAGE_STYLES.slice(at, PACKAGE_STYLES.indexOf("}", at));
+    };
+    expect(rule(".skill-row")).toContain("flex-wrap: wrap");
+    expect(rule(".skill-row")).toMatch(/padding-block: 1/);
+    expect(rule(".skill-head")).toContain("flex: 1 1");
+    expect(rule(".skill-body")).toContain("flex: 2.2 1");
+
+    await unmount();
+  });
+
+  it("says when a skill set has no skills, or no folder", async () => {
+    const client = fakeClient({ list: () => ({ skillSets: [MYFLOW, DESIGN] }) });
+    const { root, unmount, openTab, panelText } = setup(client);
+    await settle();
+    openTab("Skills");
+    expect(panelText()).toContain("No skills yet. A skill is a folder skills/<name>/ with a SKILL.md.");
+    root.querySelectorAll<HTMLButtonElement>(".list-row")[1]!.click();
+    await settle();
+    expect(root.querySelector('[role="tab"][data-tab="skills"]')?.textContent).toBe("Skills");
+    expect(panelText()).toContain("Not mapped to a folder.");
+    await unmount();
+  });
+
+  it("marks a shared skill set with the sharing icon, not a pill", async () => {
+    const client = fakeClient({
+      list: () => ({ skillSets: [sharedSummary, DESIGN] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: SHARED }),
+        "skillset.revisions": () => ({ revisions: [], truncated: false }),
+      },
+    });
+    const { root, unmount } = setup(client);
+    await settle();
+
+    const [sharedRow, privateRow] = [...root.querySelectorAll<HTMLElement>(".list-row")];
+    const mark = sharedRow!.querySelector<HTMLElement>(".shared-icon")!;
+    expect(mark).not.toBeNull();
+    expect(mark.getAttribute("role")).toBe("img");
+    expect(mark.getAttribute("aria-label")).toBe("Shared with the Workspace");
+    expect(mark.title).toBe("Shared with the Workspace");
+    const drawing = mark.querySelector("svg")!;
+    expect(drawing.getAttribute("viewBox")).toBe("0 0 24 24");
+    expect(drawing.getAttribute("width")).toBe("16");
+    expect(drawing.getAttribute("aria-hidden")).toBe("true");
+    expect([...sharedRow!.querySelectorAll(".badge")].map((badge) => badge.textContent)).not.toContain("Shared");
+    expect(privateRow!.querySelector(".shared-icon")).toBeNull();
+    await unmount();
+  });
+
+  it("reports SKILL.md files named in another case, as a message that closes with an X", async () => {
+    let misnamed = 2;
+    const client = fakeClient({
+      list: () => ({ skillSets: [MYFLOW] }),
+      requests: { "skillset.get": () => ({ skillSet: detailOf(MYFLOW, { misnamedSkills: misnamed }), sharing: PRIVATE }) },
+    });
+    const { root, unmount } = setup(client);
+    await settle();
+    const warning = root.querySelector<HTMLElement>(".message--warning")!;
+    expect(warning.textContent).toContain("2 skills are named skill.md, or SKILL.md in another case. Rename them to SKILL.md.");
+    expect(warning.textContent).toContain("Skill Sets and coding agents only read SKILL.md.");
+    expect(warning.textContent).not.toContain("Dismiss");
+    warning.querySelector<HTMLButtonElement>(".message-close")!.click();
+    expect(root.querySelector(".message--warning")).toBeNull();
+    await unmount();
+
+    misnamed = 1;
+    const one = setup(client);
+    await settle();
+    expect(one.root.querySelector(".message--warning")?.textContent).toContain("1 skill is named skill.md, or SKILL.md in another case. Rename it to SKILL.md.");
+    await one.unmount();
+  });
+
+  it("gives the main action of each view the primary style, one at a time", async () => {
+    let listed: SkillSetSummary[] = [];
+    const client = fakeClient({
+      list: () => ({ skillSets: listed }),
+      requests: { "skillset.preview": () => ({ preview: READY }) },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    expect(buttonNamed("Add a skill set")!.classList.contains(PRIMARY)).toBe(true);
+    expect(primaries(root)).toHaveLength(1);
+
+    buttonNamed("Add a skill set")!.click();
+    expect(buttonNamed("Choose folder…")!.classList.contains(PRIMARY)).toBe(true);
+    expect(buttonNamed("Add skill set")!.classList.contains(PRIMARY)).toBe(false);
+    expect(primaries(root)).toHaveLength(1);
+    const input = root.querySelector<HTMLInputElement>(".add-panel input.cloudless-input")!;
+    input.value = "/home/someone/kit";
+    input.dispatchEvent(new Event("input"));
+    buttonNamed("Preview")!.click();
+    await settle();
+    expect(buttonNamed("Add skill set")!.classList.contains(PRIMARY)).toBe(true);
+    expect(buttonNamed("Choose folder…")!.classList.contains(PRIMARY)).toBe(false);
+    expect(primaries(root)).toHaveLength(1);
+    await unmount();
+
+    listed = [sharedSummary];
+    const sharedClient = fakeClient({
+      list: () => ({ skillSets: listed }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: SHARED }),
+        "skillset.revisions": () => ({ revisions: [], truncated: false }),
+      },
+    });
+    const page = setup(sharedClient);
+    await settle();
+    expect(page.buttonNamed("Publish…")!.classList.contains(PRIMARY)).toBe(true);
+    expect(primaries(page.root)).toHaveLength(1);
+    page.buttonNamed("Publish…")!.click();
+    expect(page.buttonNamed("Publish")!.classList.contains(PRIMARY)).toBe(true);
+    expect(page.buttonNamed("Cancel")!.classList.contains(PRIMARY)).toBe(false);
+    expect(primaries(page.root)).toHaveLength(1);
+    await page.unmount();
+  });
+
+  it("makes Try again the main action when an apply stopped", async () => {
+    const R3 = "3".repeat(64);
+    const failed: Sharing = {
+      ...SHARED,
+      latest: { ...LATEST, revisionId: R3, number: 3 },
+      onLatest: false,
+      incoming: {
+        state: "failed",
+        revision: { ...LATEST, revisionId: R3, number: 3 },
+        summary: "",
+        changesScripts: false,
+        changed: 1,
+        overlapping: [],
+        progress: null,
+        present: 0,
+        total: 0,
+        errorCode: "folder_changed",
+        errorPath: "run.sh",
+      },
+    };
+    const client = fakeClient({
+      list: () => ({ skillSets: [{ ...sharedSummary, incoming: "failed" }] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: failed }),
+        "skillset.revisions": () => ({ revisions: [], truncated: false }),
+      },
+    });
+    const { root, unmount, buttonNamed } = setup(client);
+    await settle();
+    expect(buttonNamed("Try again")!.classList.contains(PRIMARY)).toBe(true);
+    expect(primaries(root)).toHaveLength(1);
+    await unmount();
+  });
+
+  it("styles the In-app Agent checkbox with theme colors, and keeps it a labelled checkbox", async () => {
+    const client = fakeClient({ list: () => ({ skillSets: [MYFLOW] }) });
+    const { root, unmount, openTab } = setup(client);
+    await settle();
+    openTab("Settings");
+    const checkbox = root.querySelector<HTMLInputElement>('.switch-row input[type="checkbox"]')!;
+    expect(checkbox.classList.contains("skillsets-check")).toBe(true);
+    expect(checkbox.closest("label")?.textContent).toContain("In-app Agent can use this skill set");
+
+    const at = PACKAGE_STYLES.indexOf(".skillsets-check {");
+    expect(at).toBeGreaterThanOrEqual(0);
+    const rules = PACKAGE_STYLES.slice(at, PACKAGE_STYLES.indexOf("/* Settings end */"));
+    expect(rules).toContain("appearance: none");
+    expect(rules).toContain(".skillsets-check:checked");
+    expect(rules).toContain("var(--cloudless-color-accent)");
+    expect(rules).toContain(".skillsets-check:focus-visible");
+    expect(rules).not.toMatch(/blue|#[0-9a-f]{3,6}\b/i);
+    await unmount();
+  });
+
+  it("keeps Publish at the top right only, and the sharing state in Settings", async () => {
+    const client = fakeClient({
+      list: () => ({ skillSets: [sharedSummary] }),
+      requests: {
+        "skillset.get": () => ({ skillSet: detailOf(MYFLOW), sharing: SHARED }),
+        "skillset.revisions": () => ({ revisions: [], truncated: false }),
+      },
+    });
+    const { root, unmount, openTab, panelText } = setup(client);
+    await settle();
+    openTab("Settings");
+    expect(panelText()).toContain("Shared with the Workspace. Members keep every revision they receive.");
+    const panelButtons = [...root.querySelectorAll<HTMLButtonElement>('[role="tabpanel"] button')].map((node) => node.textContent);
+    expect(panelButtons).not.toContain("Publish…");
+    expect(panelButtons).not.toContain("Share…");
+    expect(root.querySelector(".header-actions")?.textContent).toBe("Publish…");
+    await unmount();
   });
 });

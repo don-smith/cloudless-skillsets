@@ -95,6 +95,10 @@ pub struct SkillSetSummary {
     /// Skill Sets does not read. Not part of the UI list.
     #[serde(skip)]
     pub outside_skills: u64,
+    /// How many files the mapped folder holds named `SKILL.md` in another case, such as
+    /// `skill.md`, which Skill Sets does not read. Not part of the UI list.
+    #[serde(skip)]
+    pub misnamed_skills: u64,
 }
 
 /// The open database.
@@ -125,7 +129,7 @@ impl Store {
     ///
     /// Returns `Storage` when SQLite fails.
     pub fn list(&self) -> Result<Vec<SkillSetSummary>, StoreError> {
-        let outside = self.outside_skills()?;
+        let counts = self.skill_file_counts()?;
         let mut statement = self.connection.prepare(
             "SELECT s.id, s.name, m.folder, s.agent_enabled, m.problem
                FROM skill_sets s LEFT JOIN mappings m ON m.skill_set_id = s.id
@@ -145,25 +149,30 @@ impl Store {
                 edited: false,
                 split: false,
                 outside_skills: 0,
+                misnamed_skills: 0,
             })
         })?;
         let mut list: Vec<SkillSetSummary> = rows.collect::<Result<_, _>>()?;
         for summary in &mut list {
-            summary.outside_skills = outside.get(&summary.id).copied().unwrap_or(0);
+            let (outside, misnamed) = counts.get(&summary.id).copied().unwrap_or((0, 0));
+            summary.outside_skills = outside;
+            summary.misnamed_skills = misnamed;
         }
         Ok(list)
     }
 
     /// For each mapped skill set with any, how many `SKILL.md` files of its file index lie
-    /// outside `skills/<name>/SKILL.md`. Reads only the indexed paths named `SKILL.md`, so ignored
-    /// paths and `.git` are never counted.
+    /// outside `skills/<name>/SKILL.md`, and how many are named `SKILL.md` in another case, such
+    /// as `skill.md`. SQLite's `LIKE` ignores ASCII case, so the query finds both; the counting
+    /// rules in `manifest` tell them apart. Reads only the indexed paths, so ignored paths and
+    /// `.git` are never counted.
     ///
     /// # Errors
     ///
     /// Returns `Storage` when SQLite fails.
-    fn outside_skills(&self) -> Result<HashMap<String, u64>, StoreError> {
+    fn skill_file_counts(&self) -> Result<HashMap<String, (u64, u64)>, StoreError> {
         let mut statement = self.connection.prepare(
-            "SELECT skill_set_id, path FROM files WHERE path LIKE '%SKILL.md'
+            "SELECT skill_set_id, path FROM files WHERE path LIKE '%skill.md'
               ORDER BY skill_set_id, path",
         )?;
         let rows = statement.query_map([], |row| {
@@ -174,11 +183,13 @@ impl Store {
             let (id, path) = row?;
             paths.entry(id).or_default().push(path);
         }
+        let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
         Ok(paths
             .into_iter()
             .filter_map(|(id, paths)| {
-                let count = crate::manifest::outside_skills(paths.iter().map(String::as_str));
-                (count > 0).then(|| (id, u64::try_from(count).unwrap_or(u64::MAX)))
+                let outside = crate::manifest::outside_skills(paths.iter().map(String::as_str));
+                let misnamed = crate::manifest::misnamed_skills(paths.iter().map(String::as_str));
+                (outside > 0 || misnamed > 0).then(|| (id, (count(outside), count(misnamed))))
             })
             .collect())
     }

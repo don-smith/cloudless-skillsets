@@ -96,6 +96,21 @@ export function outsideSkillsText(count: number): string {
   return `${found} Skill Sets only reads skills there. The Configuration tab shows the layout. A coding agent can move them for you: ask it to follow the preparation pass in the Skill Sets guide (the runtime.guide Port).`;
 }
 
+/** A mapped folder has `count` files named SKILL.md in another case, such as skill.md. */
+export function misnamedSkillsText(count: number): string {
+  const named = count === 1
+    ? "1 skill is named skill.md, or SKILL.md in another case. Rename it to SKILL.md."
+    : `${count} skills are named skill.md, or SKILL.md in another case. Rename them to SKILL.md.`;
+  return `${named} Skill Sets and coding agents only read SKILL.md. A coding agent can rename them for you: ask it to follow the preparation pass in the Skill Sets guide (the runtime.guide Port).`;
+}
+
+/** The Skills tab and the list's sharing mark. */
+export const PAGE_TEXT = Object.freeze({
+  skillsTab: "Skills",
+  noSkills: "No skills yet. A skill is a folder skills/<name>/ with a SKILL.md.",
+  sharedMark: "Shared with the Workspace",
+});
+
 /** Why an apply stopped with `path_exists`: a file of the person's own is where the revision adds one. */
 export function pathExistsText(path: string, revisionNumber: number): string {
   return `${path} is already in the folder, and revision ${revisionNumber} now shares it. Move or rename your copy, then Try again.`;
@@ -321,15 +336,20 @@ export const CONFIGURATION_TEXT = Object.freeze({
     caption: "The layout coding agents expect, and the one Skill Sets reads.",
     tree: [
       "my-skill-set/",
-      "  README.md          what the set is for, and who it's for",
-      "  skillset.json      created for you when you add the folder (name, description)",
+      "  README.md      what the set is for",
+      "  skillset.json  created when you add the folder",
       "  skills/",
       "    <skill>/",
-      "      SKILL.md       one folder per skill",
-      "      scripts/       kept inside a skill",
+      "      SKILL.md   one folder per skill",
+      "      scripts/   kept inside the skill",
       "      references/",
       "      assets/",
     ].join("\n"),
+    notes: [
+      "README.md says what the set is for, and who it's for.",
+      "skillset.json holds the set's name and description. If the folder has none, Cloudless creates it when you add the folder.",
+      "Each skill keeps its scripts, references and assets inside its own folder.",
+    ],
   },
   selfContained: {
     title: "Keep references inside the set",
@@ -346,6 +366,7 @@ export const CONFIGURATION_TEXT = Object.freeze({
     intro: "What counts as a skill, and what is left out.",
     body: [
       "Skill Sets reads skills only from skills/<name>/SKILL.md, and tells you when it finds a SKILL.md anywhere else.",
+      "The name must be SKILL.md in capitals. Skill Sets tells you about a skill.md, and doesn't read it.",
       "A folder under skills/ without a SKILL.md isn't a skill.",
       ".git is always ignored.",
     ],

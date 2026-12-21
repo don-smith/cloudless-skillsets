@@ -813,3 +813,58 @@ async fn skills_outside_the_layout_are_reported_on_the_page_and_to_agents() {
         .unwrap();
     assert_eq!(listed["skillSets"][0]["problem"], Value::Null);
 }
+
+#[tokio::test]
+async fn skill_files_in_the_wrong_case_are_reported_on_the_page_and_to_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let mut a = ana(&world, dir.path()).await;
+    let folder = dir.path().join("lower");
+    skill_set_folder(&folder, "Lower");
+    let skill = "---\nname: x\ndescription: X.\n---\n";
+    for path in ["skills/review/skill.md", "scope/Skill.md"] {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, skill).unwrap();
+    }
+    let id = create(&mut a, &folder).await;
+
+    let page = a
+        .request("skillset.get", json!({ "skillSetId": id }))
+        .await
+        .unwrap();
+    assert_eq!(page["skillSet"]["misnamedSkills"], 2);
+    assert_eq!(page["skillSet"]["outsideSkills"], 0);
+    for actor in [person(ANA), agent()] {
+        let listed = port(&mut a, &actor, "skillset.list", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(listed["skillSets"][0]["problem"], "skill_md_case");
+    }
+    // Not read as a skill: harnesses expect SKILL.md.
+    let skills = port(&mut a, &agent(), "skill.list", json!({ "skillSetId": id }))
+        .await
+        .unwrap();
+    assert_eq!(skills["skills"].as_array().unwrap().len(), 1);
+
+    // Renamed to SKILL.md: read, and nothing left to report.
+    let review = folder.join("skills/review");
+    std::fs::rename(review.join("skill.md"), review.join("SKILL.md.tmp")).unwrap();
+    std::fs::rename(review.join("SKILL.md.tmp"), review.join("SKILL.md")).unwrap();
+    std::fs::create_dir_all(folder.join("skills/scope")).unwrap();
+    std::fs::rename(
+        folder.join("scope/Skill.md"),
+        folder.join("skills/scope/SKILL.md"),
+    )
+    .unwrap();
+    let page = a
+        .request("skillset.get", json!({ "skillSetId": id }))
+        .await
+        .unwrap();
+    assert_eq!(page["skillSet"]["misnamedSkills"], 0);
+    assert_eq!(page["skillSet"]["skills"].as_array().unwrap().len(), 3);
+    let listed = port(&mut a, &person(ANA), "skillset.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed["skillSets"][0]["problem"], Value::Null);
+}

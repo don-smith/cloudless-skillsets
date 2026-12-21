@@ -365,7 +365,8 @@
         "manifestProblems",
         "readme",
         "skills",
-        "outsideSkills"
+        "outsideSkills",
+        "misnamedSkills"
       ],
       "properties": {
         "id": {
@@ -464,6 +465,11 @@
           }
         },
         "outsideSkills": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "misnamedSkills": {
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991

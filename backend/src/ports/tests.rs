@@ -14,6 +14,7 @@ fn summary(folder: bool) -> SkillSetSummary {
         edited: false,
         split: false,
         outside_skills: 0,
+        misnamed_skills: 0,
     }
 }
 
@@ -70,6 +71,8 @@ fn the_guide_sends_each_kind_of_agent_to_its_section() {
         "isn't a skill",
         "An empty `skill.list`",
         "skills_outside_layout",
+        "skill_md_case",
+        "Rename it to `SKILL.md`",
         "skillset.list",
         "`folder`",
         "ask the person which one to link",
@@ -159,5 +162,37 @@ fn skills_outside_the_layout_are_a_problem_an_agent_can_see() {
     assert_eq!(listed.skill_sets[0].problem, None);
     // The layout as recommended.
     let listed = skill_set_list(vec![summary(true)], Viewer::Person);
+    assert_eq!(listed.skill_sets[0].problem, None);
+}
+
+#[test]
+fn skill_files_in_the_wrong_case_are_a_problem_an_agent_can_see() {
+    let mut misnamed = summary(true);
+    misnamed.agent_enabled = true;
+    misnamed.misnamed_skills = 2;
+    for viewer in [Viewer::Person, Viewer::Agent] {
+        let listed = skill_set_list(vec![misnamed.clone()], viewer);
+        assert_eq!(
+            listed.skill_sets[0].problem.as_deref(),
+            Some("skill_md_case")
+        );
+    }
+    // Skills outside the layout come first: the preparation pass fixes both.
+    let mut both = misnamed.clone();
+    both.outside_skills = 3;
+    let listed = skill_set_list(vec![both], Viewer::Person);
+    assert_eq!(
+        listed.skill_sets[0].problem.as_deref(),
+        Some("skills_outside_layout")
+    );
+    // A problem with the folder itself comes first of all.
+    let mut broken = misnamed.clone();
+    broken.problem = Some("unreadable".into());
+    let listed = skill_set_list(vec![broken], Viewer::Person);
+    assert_eq!(listed.skill_sets[0].problem.as_deref(), Some("unreadable"));
+    // Not mapped here: nothing is reported.
+    let mut unmapped = misnamed;
+    unmapped.folder = None;
+    let listed = skill_set_list(vec![unmapped], Viewer::Person);
     assert_eq!(listed.skill_sets[0].problem, None);
 }

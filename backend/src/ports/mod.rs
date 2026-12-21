@@ -180,13 +180,26 @@ struct SkillSetListResponse {
 /// folder has no other problem. The contract's `problem` is free text, so this adds no schema.
 const SKILLS_OUTSIDE_LAYOUT: &str = "skills_outside_layout";
 
+/// Reported for a mapped folder with files named `SKILL.md` in another case, such as `skill.md`,
+/// when the folder has no other problem and no skills outside the layout.
+const SKILL_MD_CASE: &str = "skill_md_case";
+
 /// What a Port reports as wrong with a skill set's folder: the latest scan's problem, or else
-/// skills outside the layout.
+/// skills outside the layout, or else skill files named in the wrong case. The preparation pass
+/// fixes the last two together.
 fn problem(summary: &SkillSetSummary) -> Option<String> {
-    summary.problem.clone().or_else(|| {
-        (summary.folder.is_some() && summary.outside_skills > 0)
-            .then(|| SKILLS_OUTSIDE_LAYOUT.to_owned())
-    })
+    if summary.problem.is_some() {
+        return summary.problem.clone();
+    }
+    // Not mapped here: nothing was scanned.
+    summary.folder.as_ref()?;
+    if summary.outside_skills > 0 {
+        Some(SKILLS_OUTSIDE_LAYOUT.to_owned())
+    } else if summary.misnamed_skills > 0 {
+        Some(SKILL_MD_CASE.to_owned())
+    } else {
+        None
+    }
 }
 
 fn skill_set_list(list: Vec<SkillSetSummary>, viewer: Viewer) -> SkillSetListResponse {
