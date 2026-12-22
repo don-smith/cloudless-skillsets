@@ -135,7 +135,7 @@ A skill set's scripts run on every Member's computer, Mac and Linux, from wherev
 
 1. **Declare what the scripts need** in the README, such as `node >= 20`.
 2. **Need nothing installed.** No package install, no build step, and no network fetch before a script can start. Use the runtime's built-in modules, or code kept in the skill set.
-3. **Find your own files from the script's real location**, such as `import.meta.url` in Node, or `$0` resolved to its real path in shell. Never find them from the current folder. Take the repository to work on as the current folder or an explicit option, and keep the two separate.
+3. **Find your own files from the script's real location**, such as `import.meta.url` in Node, or `$(cd "$(dirname "$0")" && pwd -P)` in shell. Never find them from the current folder. Take the repository to work on as the current folder or an explicit option, and keep the two separate.
 4. **Never write into the skill set.** Writing there makes it edited and holds back revisions. Keep state and settings in a per-user folder, such as `~/.<tool>/`, and write output to the target repository.
 5. **One entry point with subcommands**, JSON output and meaningful exit codes, rather than many loose scripts.
 6. **Share code through a skill**, as `../<skill>/…`, not through a folder that isn't a skill.

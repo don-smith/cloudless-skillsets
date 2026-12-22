@@ -31,9 +31,10 @@ The page lists skill sets on the left. The selected skill set is on the right, w
 - **Skills** lists each skill under `skills/<name>/SKILL.md`, with its name on the left and its description on the right.
 - **Files** lists every file that is not ignored. It marks scripts and possible secrets, and lists symbolic links (never followed) and paths that cannot be read.
 
-Possible secrets are a hint, never a block. The check looks for well-known token prefixes (such as `ghp_`, `sk-` and `AKIA`), private key headers, and a long value assigned to a name ending in `KEY`, `TOKEN`, `SECRET` or `PASSWORD`. A quoted value always counts. An unquoted value that reads as code does not: a call or an index such as `idempotencyKeyFor(stage)`, or a name such as `buildKey` or `config.apiKey`. So `API_KEY=abcdefghijklmnop1234` in a `.env` file is flagged, and `const key = idempotencyKeyFor(stage)` is not.
 - **Revisions** lists the revisions of a shared skill set, newest first.
 - **Settings** has the **In-app Agent can use this skill set** switch, **Unmap folder** and the sharing state; Share… and Publish… are at the top right. Unmapping never deletes a file.
+
+Possible secrets are a hint, never a block. The check looks for well-known token prefixes (such as `ghp_`, `sk-` and `AKIA`), private key headers, and a long value assigned to a name ending in `KEY`, `TOKEN`, `SECRET` or `PASSWORD`. A quoted literal always counts. An unquoted value that reads as code does not: a call or an index such as `idempotencyKeyFor(stage)`, or a name such as `buildKey`, `config.apiKey` or `lookup_key_name`. A run of plain letters, such as a passphrase, still counts. So `API_KEY=abcdefghijklmnop1234` in a `.env` file is flagged, and `const key = idempotencyKeyFor(stage)` is not.
 
 ## Ports for agents
 

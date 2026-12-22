@@ -174,17 +174,36 @@ fn assignment(line: &str) -> Option<String> {
     None
 }
 
-/// Whether an unquoted value reads as code rather than a literal: a call or an index (`(`, `)`,
-/// `[`), or a name or a dotted path of names, such as `buildKey`, `DEFAULT_KEY_NAME` or
-/// `config.secrets.apiKey`. A name here has letters and `_` only and starts with a letter or
-/// `_`. Generated secrets almost always mix in digits, so `abcdefghijklmnop1234` or a JWT
-/// (`eyJ….eyJ….sig`) still counts as a literal.
+/// Whether an unquoted value reads as code rather than a literal:
+/// - a call or an index on a name or dotted path, such as `idempotencyKeyFor(stage)` or
+///   `entries[index]`. The `(` or `[` must follow a name, so a password such as
+///   `Tr0ub4dor(&)3xyzzy` still counts;
+/// - a name or dotted path that looks like an identifier: it has a `.`, an `_` between letters, or
+///   a lower-case letter followed by an upper-case one, such as `config.apiKey`, `buildKey`,
+///   `DEFAULT_KEY_NAME` or `derive_lookup_key`. A name here has letters and `_` only.
+///
+/// A run of letters with none of those, such as `supersecretadminpassword`, still counts, and so
+/// does anything with a digit, such as `abcdefghijklmnop1234` or a JWT.
 fn is_code_expression(value: &str) -> bool {
     let name = |part: &str| {
         part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && part.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')
     };
-    value.contains(['(', ')', '[']) || value.split('.').all(name)
+    let path = |text: &str| text.split('.').all(name);
+    if let Some(at) = value.find(['(', '[']) {
+        return path(&value[..at]);
+    }
+    if value.contains(')') || !path(value) {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    value.contains('.')
+        || bytes
+            .windows(3)
+            .any(|w| w[0].is_ascii_alphabetic() && w[1] == b'_' && w[2].is_ascii_alphabetic())
+        || bytes
+            .windows(2)
+            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
 }
 
 #[cfg(test)]
@@ -316,6 +335,8 @@ mod tests {
                 "SESSION_TOKEN=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl",
                 "SESSION_TOKEN",
             ),
+            ("DB_PASSWORD=Tr0ub4dor(&)3xyzzy", "DB_PASSWORD"),
+            ("ADMIN_PASSWORD=supersecretadminpassword", "ADMIN_PASSWORD"),
         ] {
             assert_eq!(
                 label(line),

@@ -181,7 +181,7 @@ fn the_guide_covers_scripts_links_and_headless_acknowledgement() {
             "`node >= 20`",
             "Need nothing installed",
             "`import.meta.url`",
-            "`$0`",
+            "pwd -P",
             "explicit option",
             "Never write into the skill set",
             "per-user folder",
