@@ -96,6 +96,131 @@ fn the_guide_sends_each_kind_of_agent_to_its_section() {
 }
 
 #[test]
+fn the_guide_covers_scripts_links_and_headless_acknowledgement() {
+    let guide = guide();
+    let section = |heading: &str| {
+        let start = guide
+            .find(heading)
+            .unwrap_or_else(|| panic!("the guide lacks {heading:?}"));
+        let rest = &guide[start + heading.len()..];
+        let end = rest.find("\n## ").unwrap_or(rest.len());
+        rest[..end].to_owned()
+    };
+    let has = |text: &str, needles: &[&str]| {
+        for needle in needles {
+            assert!(text.contains(needle), "the section lacks {needle:?}");
+        }
+    };
+
+    // The router sends script authors to the scripts section.
+    has(
+        &section("## Which part to read"),
+        &["\"Scripts in a skill set\"", "headless Installation"],
+    );
+
+    let external = section("## For an external coding agent: install a skill set in your harness");
+    // a. The clash check covers every skill the harness loads, plugins included.
+    has(
+        &external,
+        &[
+            "check every skill your harness already loads",
+            "plugins",
+            "`<plugin>:<skill>`",
+            "never end up with both silently",
+        ],
+    );
+    // b. Where a script runs, and how it finds its files.
+    has(
+        &external,
+        &[
+            "A script runs where the skill's instructions say",
+            "runs in that repository",
+            "It does not run in the mapped folder",
+            "finds its own files from its real location",
+            "makes the skill set edited",
+            "Cloudless never runs scripts",
+        ],
+    );
+    assert!(!external.contains("A script run through a link runs in the mapped folder"));
+    // c. The link rules apply whoever makes the links.
+    has(
+        &external,
+        &[
+            "### Who makes the links",
+            "whoever makes the links",
+            "setup or onboarding script",
+            "Never replace an entry you didn't make",
+        ],
+    );
+
+    // d. Acknowledging on a headless Installation, through the operator CLI.
+    let revisions = section("## Revisions and publishing");
+    has(
+        &revisions,
+        &[
+            "### Script changes on a headless Installation",
+            "`waiting_for_acknowledgement`",
+            "not Ports, so `cdls` cannot call them",
+            "cloudless-headless --data-dir <dir> package request",
+            "--contract-digest",
+            "package schema",
+            "`skillset.review` with `skillSetId`",
+            "`revisionId`",
+            "`secrets`",
+            "`skillset.acknowledge` with `skillSetId` and that `revisionId`",
+            "skillsets.revision_changed",
+            "Acknowledging is the person's decision. Do it only when the person asks you to.",
+        ],
+    );
+
+    // e. The ten guidelines for script authors.
+    let scripts = section("## Scripts in a skill set");
+    has(
+        &scripts,
+        &[
+            "`node >= 20`",
+            "Need nothing installed",
+            "`import.meta.url`",
+            "`$0`",
+            "explicit option",
+            "Never write into the skill set",
+            "per-user folder",
+            "One entry point with subcommands",
+            "JSON output",
+            "exit codes",
+            "Share code through a skill",
+            "POSIX `sh` for Mac and Linux",
+            "`sed -i` without a suffix",
+            "`readlink -f`",
+            "Decide about tests deliberately",
+            "`ignore`",
+            "agent-neutral",
+            "Batch script changes",
+            "revision summary",
+            "headless ones included",
+        ],
+    );
+    for number in 1..=10 {
+        assert!(
+            scripts.contains(&format!("\n{number}. **")),
+            "guideline {number}"
+        );
+    }
+    assert!(!scripts.contains("\n11. "));
+
+    // f. The preparation pass checks the scripts, and changes nothing first.
+    has(
+        &section("## Prepare a skill collection used outside Cloudless"),
+        &[
+            "Check the scripts against \"Scripts in a skill set\"",
+            "guidelines 2, 3, 4 and 7",
+            "what you found in the scripts",
+            "approves your proposal (step 7)",
+        ],
+    );
+}
+
+#[test]
 fn the_state_follows_the_most_pressing_condition() {
     let mut unmapped = summary(false);
     assert_eq!(state(&unmapped), "unmapped");

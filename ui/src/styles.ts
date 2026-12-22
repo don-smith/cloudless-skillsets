@@ -234,6 +234,7 @@ export const PACKAGE_STYLES = `
   .configuration-group:first-child { border-top: 0; padding-top: .5rem; }
   .configuration-group-title { margin: 0 0 .35rem; font-size: 1rem; font-weight: 600; }
   .configuration-group-body { min-width: 0; max-width: 40rem; display: flex; flex-direction: column; gap: .8rem; }
+  .configuration-points { margin: 0; padding-left: 1.2rem; display: grid; gap: .45rem; }
   .configuration-layout { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; }
   .configuration-layout pre {
     margin: 0; padding: .75rem 1rem; box-sizing: border-box;

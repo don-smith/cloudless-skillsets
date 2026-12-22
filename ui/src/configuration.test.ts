@@ -42,6 +42,7 @@ describe("Configuration (settings view)", () => {
     expect(headings).toEqual([
       "Recommended layout",
       "Keep references inside the set",
+      "Scripts",
       "What Skill Sets reads",
       "Bringing skills from outside Cloudless",
     ]);
@@ -91,6 +92,42 @@ describe("Configuration (settings view)", () => {
     expect(text).toContain("The name must be SKILL.md in capitals. Skill Sets tells you about a skill.md, and doesn't read it.");
     expect(text).toContain(".git is always ignored.");
     expect(text).toContain("runtime.guide");
+
+    await unmount();
+  });
+
+  it("lists the main script guidelines in a short Scripts group, and points to the guide for the rest", async () => {
+    const { root, unmount } = mountView("settings");
+    await settle();
+
+    const heading = [...root.querySelectorAll("h2")].find((node) => node.textContent === "Scripts")!;
+    const group = heading.closest("section")!;
+    // Heading and intro on the left, the points on the right, like every other group.
+    expect(group.className).toBe("configuration-group");
+    expect(group.getAttribute("aria-labelledby")).toBe(heading.id);
+    expect(group.querySelector(".configuration-group-intro h2")).toBe(heading);
+    expect(group.querySelector(".configuration-group-intro p")?.textContent).toBe("So scripts work on every Member's computer.");
+
+    const body = group.querySelector(".configuration-group-body")!;
+    const points = [...body.querySelectorAll("ul.configuration-points > li")].map((node) => node.textContent!);
+    expect(points).toHaveLength(5);
+    expect(points[0]).toContain("Need nothing installed");
+    expect(points[1]).toContain("own location, not the current folder");
+    expect(points[2]).toContain("Never write into the skill set");
+    expect(points[3]).toContain("POSIX sh");
+    expect(points[3]).toContain("Mac and Linux");
+    expect(points[4]).toContain("Batch script changes");
+    expect(points[4]).toContain("Everyone acknowledges");
+    // Short enough to scan at the default size.
+    for (const point of points) expect(point.length, point).toBeLessThanOrEqual(90);
+
+    const pointer = body.querySelector(":scope > p")!.textContent!;
+    expect(pointer).toContain("\"Scripts in a skill set\"");
+    expect(pointer).toContain("runtime.guide");
+
+    const at = PACKAGE_STYLES.indexOf(".configuration-points {");
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(PACKAGE_STYLES.slice(at, PACKAGE_STYLES.indexOf("}", at))).toContain("margin: 0");
 
     await unmount();
   });

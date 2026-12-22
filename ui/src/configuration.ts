@@ -26,9 +26,16 @@ function group(title: string, intro: string, ...content: HTMLElement[]): HTMLEle
 
 const paragraphs = (lines: readonly string[]): HTMLElement[] => lines.map((line) => element("p", "", line));
 
+function bullets(lines: readonly string[]): HTMLElement {
+  const list = element("ul", "configuration-points");
+  list.append(...lines.map((line) => element("li", "", line)));
+  return list;
+}
+
 /**
- * Mounts the Configuration page (the `settings` view): the recommended skill set layout and the
- * guidance for keeping skills self-contained. It is read-only and sends no requests.
+ * Mounts the Configuration page (the `settings` view): the recommended skill set layout, the
+ * guidance for keeping skills self-contained, and the main guidelines for scripts. It is read-only
+ * and sends no requests.
  */
 export function mountConfiguration(context: PackageMountContext): PackageUnmount {
   const cleanupKit = installPackageUiKit(context.root);
@@ -45,6 +52,7 @@ export function mountConfiguration(context: PackageMountContext): PackageUnmount
   page.append(
     group(text.layout.title, text.layout.intro, figure, ...paragraphs(text.layout.notes)),
     group(text.selfContained.title, text.selfContained.intro, ...paragraphs(text.selfContained.body)),
+    group(text.scripts.title, text.scripts.intro, bullets(text.scripts.points), element("p", "", text.scripts.more)),
     group(text.reads.title, text.reads.intro, ...paragraphs(text.reads.body)),
     group(text.outside.title, text.outside.intro, ...paragraphs(text.outside.body)),
   );

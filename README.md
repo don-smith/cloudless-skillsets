@@ -30,6 +30,8 @@ The page lists skill sets on the left. The selected skill set is on the right, w
 - **README** renders `README.md`.
 - **Skills** lists each skill under `skills/<name>/SKILL.md`, with its name on the left and its description on the right.
 - **Files** lists every file that is not ignored. It marks scripts and possible secrets, and lists symbolic links (never followed) and paths that cannot be read.
+
+Possible secrets are a hint, never a block. The check looks for well-known token prefixes (such as `ghp_`, `sk-` and `AKIA`), private key headers, and a long value assigned to a name ending in `KEY`, `TOKEN`, `SECRET` or `PASSWORD`. A quoted value always counts. An unquoted value that reads as code does not: a call or an index such as `idempotencyKeyFor(stage)`, or a name such as `buildKey` or `config.apiKey`. So `API_KEY=abcdefghijklmnop1234` in a `.env` file is flagged, and `const key = idempotencyKeyFor(stage)` is not.
 - **Revisions** lists the revisions of a shared skill set, newest first.
 - **Settings** has the **In-app Agent can use this skill set** switch, **Unmap folder** and the sharing state; Share… and Publish… are at the top right. Unmapping never deletes a file.
 
@@ -58,8 +60,10 @@ Files are read from the mapped folder as it is now, the same files that agents o
 The guide opens by sending each kind of agent to its own part:
 
 - **An in-app Agent** reads skills one Port call at a time. When a skill says to run a script or command, it hands that step to you, with the exact command and where the skill is.
-- **An external coding agent** (Claude Code, Codex and others) uses a skill set like any other skills. It gets the folder paths from `skillset.list` and links every `skills/<name>/` folder of the set into its harness's skill folder, under its own folder name, so `../<skill>/` references between the set's skills keep working. It links, never copies, so new revisions reach it. It never replaces an entry it didn't make, asks you on a name clash, and checks the links again after a revision. Its edits show as edited and hold incoming revisions. Publishing stays your decision.
-- **Before you share a collection from outside Cloudless**, the guide's preparation pass has an external agent check the layout, the README, the frontmatter, and references to folders that aren't skills or to paths outside the set. It proposes moves and fixes, and changes nothing until you agree.
+- **An external coding agent** (Claude Code, Codex and others) uses a skill set like any other skills. It gets the folder paths from `skillset.list` and links every `skills/<name>/` folder of the set into its harness's skill folder, under its own folder name, so `../<skill>/` references between the set's skills keep working. It links, never copies, so new revisions reach it. It never replaces an entry it didn't make, and checks the links again after a revision. Before linking, it checks every skill its harness already loads, plugin skills such as `<plugin>:<skill>` included, and asks you on a clash. These link rules apply whoever makes the links: the agent, you, or a skill set's own setup script. A script runs where its skill says: one that works on a repository runs in that repository, not in the skill set's folder. Its edits show as edited and hold incoming revisions. Publishing stays your decision.
+- **Before you share a collection from outside Cloudless**, the guide's preparation pass has an external agent check the layout, the README, the frontmatter, references to folders that aren't skills or to paths outside the set, and the scripts against the guide's script guidelines. It proposes moves and fixes, and changes nothing until you agree.
+- **Anyone who writes scripts for a skill set** reads the guide's "Scripts in a skill set": ten guidelines that keep scripts working on every Member's computer.
+- **On a headless Installation**, which has no Skill Sets page, a revision that changes scripts waits for acknowledgement too. The guide gives the operator path: `skillset.review` and then `skillset.acknowledge`, sent with `cloudless-headless … package request`. These are Package requests, not Ports, so `cdls` cannot send them. Acknowledging stays your decision.
 
 ## Make a folder a skill set
 
@@ -83,6 +87,7 @@ my-skill-set/
 - Skill Sets reads skills only from `skills/<name>/SKILL.md`. When a folder has `SKILL.md` files anywhere else, such as `<name>/SKILL.md` at the top level, the skill set's page says how many it found (`.git` and ignored paths are never counted), and `skillset.list` reports `problem` as `skills_outside_layout` to agents.
 - The skill file must be named `SKILL.md`, in capitals, because harnesses expect that name. Skill Sets does not read a `skill.md` or `Skill.md`. The page asks you to rename it, and `skillset.list` reports `problem` as `skill_md_case` to agents.
 - A folder under `skills/` without a `SKILL.md` isn't a skill.
+- Scripts run on every Member's computer. Keep them working there: need nothing installed, find a script's own files from its own location, never write into the skill set, use POSIX `sh` for Mac and Linux, and batch script changes, because everyone acknowledges them. The Configuration tab lists these, and the guide's "Scripts in a skill set" has all ten guidelines.
 - If you bring skills you've used with a coding agent outside Cloudless, ask that agent to review them against the `runtime.guide` Port before you share them.
 
 A skill set folder needs two files at the top:

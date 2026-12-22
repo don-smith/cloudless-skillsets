@@ -6,8 +6,9 @@ Read "What a skill set is" first. Then read only the part for you:
 
 - **An in-app Agent** runs inside Cloudless. It has no shell and sees no paths. Read "Find a skill", "Read a skill" and "For an in-app Agent: scripts and commands".
 - **An external coding agent**, such as Claude Code or Codex, reaches these Ports with `cdls` on the person's computer. It has a filesystem and a shell. Read "For an external coding agent: install a skill set in your harness". When the person asks you to review a skill collection before they share it, also read "Prepare a skill collection used outside Cloudless".
+- **Anyone who writes or reviews a skill set's scripts**, an agent or a person, reads "Scripts in a skill set".
 
-All agents can read "Revisions and publishing" and "Changes".
+All agents can read "Revisions and publishing" and "Changes". An agent that manages a headless Installation also reads "Script changes on a headless Installation".
 
 ## What a skill set is
 
@@ -75,7 +76,12 @@ Link all the skills of the skill set. Link each `<folder>/skills/<name>/` folder
 - Link, never copy. A copy does not get new revisions.
 - Link every skill under its own folder name: the link name must be the folder name. A skill can refer to another skill in the same set as `../<skill>/…`. Some tools, such as Node, resolve `..` in the path text, so `<harness>/plan/../myflow/x.mjs` becomes `<harness>/myflow/x.mjs`: the linked `myflow` skill. If a skill that another skill needs can't be linked under its folder name, references to it break.
 - Never replace an existing entry in the harness's skill folder. Never link over a file, folder or link that you did not make. A link that already points at the same `<folder>/skills/<name>/` is already in place: keep it.
-- When a name is already in use, or two skill sets have a skill with the same name, ask the person which one to link. Never pick one yourself.
+- Before you link, check every skill your harness already loads, not only the entries in its skill folder. That includes skills from plugins, which may have a namespaced name such as `<plugin>:<skill>`, and skills from any other source.
+- When a name is already in use, when two skill sets have a skill with the same name, or when a skill set duplicates skills that an installed plugin or another source already provides, ask the person which one to link. Never pick one yourself, and never end up with both silently.
+
+### Who makes the links
+
+These rules apply whoever makes the links: you, the person, or a skill set's own setup or onboarding script. Link the whole set, each skill under its folder name. Link, never copy. Never replace an entry you didn't make. Ask on a clash. When a skill set's setup script makes the links, check that it follows these rules.
 
 ### After a revision
 
@@ -85,15 +91,17 @@ A revision can add, rename or remove skills. After the person applies a revision
 
 The links point at the mapped folder. When you or the person change a file there, Skill Sets shows the skill set as edited (`edited` is true). It then holds new revisions until the person decides on the Skill Sets page. Publishing is the person's decision, through the Skill Sets page or `revision.publish`. Do not publish unless the person asks you to.
 
-Cloudless does not run scripts. Your harness and the person decide whether a skill's scripts run.
+Cloudless never runs scripts. Your harness and the person decide whether a skill's scripts run.
 
-A script run through a link runs in the mapped folder. Anything it writes there, such as `__pycache__/` or output files, also makes the skill set edited. Write output outside the skill set, or ask the person to add `ignore` patterns to `skillset.json`.
+A script runs where the skill's instructions say. Read them before you run it. A script that works on a repository runs in that repository: the current folder, or the folder that an explicit option names. It does not run in the mapped folder. A well-made script finds its own files from its real location, not from the current folder, so it works through a link from any folder.
+
+Anything a script writes inside the mapped folder, such as `__pycache__/` or output files, makes the skill set edited. Write output outside the skill set, or ask the person to add `ignore` patterns to `skillset.json`.
 
 ## Prepare a skill collection used outside Cloudless
 
 Do this when the person brings skills they used with a coding agent outside Cloudless, and asks you to review them before they share the skill set. Work in the mapped folder. If `skillset.list` has no `folder` for it, ask the person to add the folder on the Skill Sets page first; it stays private until they share it.
 
-Change nothing until the person approves your proposal (step 6).
+Change nothing until the person approves your proposal (step 7).
 
 The recommended layout:
 
@@ -117,8 +125,24 @@ Each skill keeps its scripts, references and assets inside its own folder. A ski
    `../<sibling skill>/` is fine. Resolve each relative path from the file that contains it: a script in `skills/plan/scripts/` that uses `../references/a.md` stays in its own skill, and `../../myflow/x.mjs` reaches a sibling skill. Flag a path only when it lands outside `skills/<a skill>/`.
 4. Check that each `SKILL.md` has `name` and `description` in its frontmatter.
 5. Check that each script and reference is named by a path relative to the skill's own folder.
-6. Propose the changes: which files move, and which references change. Files that several skills share belong in one skill that the others refer to with `../<skill>/…`, not in a support folder. Get the person's approval before you change a file.
-7. When you are done, remind the person that publishing is their decision.
+6. Check the scripts against "Scripts in a skill set". Look hardest at guidelines 2, 3, 4 and 7, because they break a skill set on other computers: a script that needs something installed first, finds its files from the current folder, writes into the skill set, or uses shell forms that only work on Linux. List what you find, with the file and line.
+7. Propose the changes: which files move, which references change, and what you found in the scripts. Files that several skills share belong in one skill that the others refer to with `../<skill>/…`, not in a support folder. Get the person's approval before you change a file.
+8. When you are done, remind the person that publishing is their decision.
+
+## Scripts in a skill set
+
+A skill set's scripts run on every Member's computer, Mac and Linux, from wherever the skill set's folder is. These guidelines keep them working there.
+
+1. **Declare what the scripts need** in the README, such as `node >= 20`.
+2. **Need nothing installed.** No package install, no build step, and no network fetch before a script can start. Use the runtime's built-in modules, or code kept in the skill set.
+3. **Find your own files from the script's real location**, such as `import.meta.url` in Node, or `$0` resolved to its real path in shell. Never find them from the current folder. Take the repository to work on as the current folder or an explicit option, and keep the two separate.
+4. **Never write into the skill set.** Writing there makes it edited and holds back revisions. Keep state and settings in a per-user folder, such as `~/.<tool>/`, and write output to the target repository.
+5. **One entry point with subcommands**, JSON output and meaningful exit codes, rather than many loose scripts.
+6. **Share code through a skill**, as `../<skill>/…`, not through a folder that isn't a skill.
+7. **POSIX `sh` for Mac and Linux.** Avoid GNU-only forms, such as `sed -i` without a suffix, and `readlink -f`.
+8. **Decide about tests deliberately.** Tests are scripts too, so sharing them adds to every acknowledgement review. Excluding them with `ignore` in `skillset.json` keeps them with the author only. Either is valid.
+9. **Keep skill text agent-neutral.** Put agent-specific names, such as environment variables, in one module.
+10. **Batch script changes, and say why in the revision summary.** Everyone acknowledges a revision that changes scripts, on every Installation, headless ones included.
 
 ## Revisions and publishing
 
@@ -127,6 +151,19 @@ Each skill keeps its scripts, references and assets inside its own folder. A ski
 Publishing is for people. `revision.publish` publishes the mapped folder as a new revision with a summary of 1 to {summary_max} characters. Only a Person's own agent can call it, such as an agent that uses the External Gateway on this computer. An in-app Agent is refused with `skillsets.actor_unauthorized`.
 
 Publishing is refused unless the folder is based on the latest revision. That includes while a newer revision is held because of local edits, or waits for the person to acknowledge script changes (`skillsets.not_on_latest`). The person resolves that on the Skill Sets page. Do not publish unless the person asks you to.
+
+### Script changes on a headless Installation
+
+A revision that adds, removes or changes a script, or changes an executable flag, waits until it is acknowledged, on every Installation. That includes a headless Installation, which has no Skill Sets page. There, `skillset.list` shows the skill set as `waiting_for_acknowledgement`.
+
+Acknowledging is the person's decision. Do it only when the person asks you to.
+
+`skillset.review` and `skillset.acknowledge` are Package requests, not Ports, so `cdls` cannot call them. The operator runs them on the headless computer with `cloudless-headless --data-dir <dir> package request`, which takes `--workspace`, `--package` (this Package's identity, as `packages list` shows it), `--operation`, `--contract-digest` and `--input` (a JSON file, or `-` for standard input):
+
+1. Find the contract digest with `package schema --workspace <id> --package <identity> --operation skillset.review`.
+2. Send `skillset.review` with `skillSetId`. The `review` it returns has the `revisionId`, its `summary`, and `changes`: each changed file's `path`, whether it is a `script` or `executable`, and its possible `secrets`, each a line number and a label.
+3. Check each changed script and each flagged line, in a copy that already has this revision, such as the publisher's folder or another computer where it is applied. Tell the person what you found.
+4. When the person decides to acknowledge it, send `skillset.acknowledge` with `skillSetId` and that `revisionId`. The Installation then applies the revision. If a newer revision arrived in the meantime, it is refused with `skillsets.revision_changed`: review again.
 
 ## Changes
 

@@ -361,6 +361,18 @@ export const CONFIGURATION_TEXT = Object.freeze({
       "Files that several skills share belong in one skill that the others refer to with ../<skill>/…, not in a support folder.",
     ],
   },
+  scripts: {
+    title: "Scripts",
+    intro: "So scripts work on every Member's computer.",
+    points: [
+      "Need nothing installed: no package install, build step or download first.",
+      "Find the script's own files from its own location, not the current folder.",
+      "Never write into the skill set. Write output to the repository you work on.",
+      "Use POSIX sh, so shell scripts run on Mac and Linux.",
+      "Batch script changes. Everyone acknowledges each revision that changes a script.",
+    ],
+    more: "The rest is in the \"Scripts in a skill set\" section of the Skill Sets guide for agents (the runtime.guide Port).",
+  },
   reads: {
     title: "What Skill Sets reads",
     intro: "What counts as a skill, and what is left out.",
