@@ -123,7 +123,9 @@ fn token_label(token: &str) -> Option<&'static str> {
 /// The variable name of a `…KEY=`, `…TOKEN=`, `…SECRET=` or `…PASSWORD=` assignment with a long
 /// literal value on this line. The name match is a case-insensitive suffix; spaces around `=`
 /// and quotes around the value are allowed. Comparisons (`==`, `!=`, `<=`, `>=`) and values that
-/// refer to something else (`$VAR`, `${…}`, `<placeholder>`, `{{ … }}`) do not count.
+/// refer to something else (`$VAR`, `${…}`, `<placeholder>`, `{{ … }}`) do not count. Nor does
+/// an unquoted value that reads as code, such as `idempotencyKeyFor(stage)` (see
+/// [`is_code_expression`]); a quoted value is always a literal.
 fn assignment(line: &str) -> Option<String> {
     let bytes = line.as_bytes();
     for (at, _) in line.match_indices('=') {
@@ -149,12 +151,14 @@ fn assignment(line: &str) -> Option<String> {
             continue;
         }
         let value = line[at + 1..].trim_start();
+        let quoted = value.starts_with(['"', '\'', '`']);
         let value = value.trim_start_matches(['"', '\'', '`']);
         let value: &str = value
             .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | ','))
             .next()
             .unwrap_or("");
         if value.chars().count() < MIN_ASSIGNED_CHARS
+            || (!quoted && is_code_expression(value))
             || value.starts_with(['$', '<', '%'])
             || value.contains("{{")
             || value.contains("process.env")
@@ -168,6 +172,19 @@ fn assignment(line: &str) -> Option<String> {
         return Some(name.chars().take(40).collect());
     }
     None
+}
+
+/// Whether an unquoted value reads as code rather than a literal: a call or an index (`(`, `)`,
+/// `[`), or a name or a dotted path of names, such as `buildKey`, `DEFAULT_KEY_NAME` or
+/// `config.secrets.apiKey`. A name here has letters and `_` only and starts with a letter or
+/// `_`. Generated secrets almost always mix in digits, so `abcdefghijklmnop1234` or a JWT
+/// (`eyJ….eyJ….sig`) still counts as a literal.
+fn is_code_expression(value: &str) -> bool {
+    let name = |part: &str| {
+        part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && part.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')
+    };
+    value.contains(['(', ')', '[']) || value.split('.').all(name)
 }
 
 #[cfg(test)]
@@ -266,6 +283,55 @@ mod tests {
         ] {
             assert_eq!(label(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn unquoted_code_expressions_are_not_secrets() {
+        for line in [
+            "const key = idempotencyKeyFor(stage);",
+            "  idempotencyKey = buildKey(parts)",
+            "let idempotencyKey = buildKey(parts, options);",
+            "const cacheKey = this.cacheKeyFor(request)",
+            "const sortKey = entries[index].sortKeyValue;",
+            "const key = config.secrets.primaryApiKey",
+            "const apiKey = settings.integrationApiKey;",
+            "const token = someVeryLongIdentifierName;",
+            "const primaryKey = DEFAULT_PRIMARY_KEY_NAME",
+            "self.session_token = make_session_token(user)",
+            "lookup_key = derive_lookup_key_from_request",
+        ] {
+            assert_eq!(label(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn quoted_literals_and_unquoted_env_values_are_still_found() {
+        for (line, name) in [
+            ("const apiKey = \"abcdefghijklmnopqrstuvwx\";", "apiKey"),
+            ("const apiKey = 'Zm9vYmFyYmF6cXV4cXV1eA';", "apiKey"),
+            ("const token = `abcdefghijklmnopqrstuvwx`;", "token"),
+            ("TOKEN=\"abcdefghijklmnopqrstuv1234\"", "TOKEN"),
+            ("API_KEY=abcdefghijklmnop1234", "API_KEY"),
+            (
+                "SESSION_TOKEN=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl",
+                "SESSION_TOKEN",
+            ),
+        ] {
+            assert_eq!(
+                label(line),
+                Some(format!("Long value for {name}")),
+                "{line}"
+            );
+        }
+        // Well-known prefixes are unaffected by the code rule.
+        assert_eq!(
+            label(&format!("const apiKey = \"sk-{}\";", "proj-Ab3".repeat(4))).as_deref(),
+            Some("Secret key (sk-)")
+        );
+        assert_eq!(
+            label("const id = AKIAIOSFODNN7EXAMPLE;").as_deref(),
+            Some("AWS access key ID")
+        );
     }
 
     #[test]
