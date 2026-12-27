@@ -148,9 +148,17 @@ A skill set's scripts run on every Member's computer, Mac and Linux, from wherev
 
 `revision.list` lists a skill set's revisions, newest first, {revision_page} per page: number, publisher, time sent, summary, and whether it changes scripts.
 
-Publishing is for people. `revision.publish` publishes the mapped folder as a new revision with a summary of 1 to {summary_max} characters. Only a Person's own agent can call it, such as an agent that uses the External Gateway on this computer. An in-app Agent is refused with `skillsets.actor_unauthorized`.
+Publishing is for people. `revision.publish` publishes the mapped folder as a new revision with a summary of 1 to {summary_max} characters. Only a Person's own agent can call it, such as an agent that uses the External Gateway on this computer. An in-app Agent is refused with `skillsets.actor_unauthorized`. The same holds for `skillset.share` and `revision.publication.cancel`.
 
 Publishing is refused unless the folder is based on the latest revision. That includes while a newer revision is held because of local edits, or waits for the person to acknowledge script changes (`skillsets.not_on_latest`). The person resolves that on the Skill Sets page. Do not publish unless the person asks you to.
+
+`skillset.share` shares a private skill set with the Workspace: its mapped folder becomes revision 1. Sharing is final. Share only when the person asks you to, and tell them first that every Member will get the files. Check the folder for scripts and possible secrets with them before you share.
+
+A share or publish finishes in the background. Until it is offered to the Workspace, `revision.publication.cancel` gives it up and sends nothing. Once offered, it is refused with `skillsets.publication_in_progress`, and the publication completes.
+
+### Review an incoming revision
+
+`revision.review` shows what the latest revision changes before it is applied to the folder here: each changed file, whether it is a script or executable, and possible secrets as a line number and a label, never the value. `edits` lists the local edits that applying would replace, and `overlapping` the paths both change. It only reads. When the copy is on the latest revision, it is refused with `skillsets.nothing_incoming`. Read a changed file in a copy that already has the revision, such as the publisher's folder.
 
 ### Script changes on a headless Installation
 
@@ -158,11 +166,11 @@ A revision that adds, removes or changes a script, or changes an executable flag
 
 Acknowledging is the person's decision. Do it only when the person asks you to.
 
-`skillset.review` and `skillset.acknowledge` are Package requests, not Ports, so `cdls` cannot call them. The operator runs them on the headless computer with `cloudless-headless --data-dir <dir> package request`, which takes `--workspace`, `--package` (this Package's identity, as `packages list` shows it), `--operation`, `--contract-digest` and `--input` (a JSON file, or `-` for standard input):
+Review it with the `revision.review` Port. Acknowledging is not a Port: `skillset.acknowledge` (and `skillset.review`, which returns the same review under `review`) are Package requests, not Ports, so `cdls` cannot call them. The operator runs them on the headless computer with `cloudless-headless --data-dir <dir> package request`, which takes `--workspace`, `--package` (this Package's identity, as `packages list` shows it), `--operation`, `--contract-digest` and `--input` (a JSON file, or `-` for standard input):
 
-1. Find the contract digest with `package schema --workspace <id> --package <identity> --operation skillset.review`.
-2. Send `skillset.review` with `skillSetId`. The `review` it returns has the `revisionId`, its `summary`, and `changes`: each changed file's `path`, whether it is a `script` or `executable`, and its possible `secrets`, each a line number and a label.
-3. Check each changed script and each flagged line, in a copy that already has this revision, such as the publisher's folder or another computer where it is applied. Tell the person what you found.
+1. Call `revision.review` with `skillSetId`, or send `skillset.review` with `skillSetId`. Either gives the `revisionId`, its `summary`, and `changes`: each changed file's `path`, whether it is a `script` or `executable`, and its possible `secrets`, each a line number and a label.
+2. Check each changed script and each flagged line, in a copy that already has this revision, such as the publisher's folder or another computer where it is applied. Tell the person what you found.
+3. Find the contract digest with `package schema --workspace <id> --package <identity> --operation skillset.acknowledge`.
 4. When the person decides to acknowledge it, send `skillset.acknowledge` with `skillSetId` and that `revisionId`. The Installation then applies the revision. If a newer revision arrived in the meantime, it is refused with `skillsets.revision_changed`: review again.
 
 ## Changes

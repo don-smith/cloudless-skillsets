@@ -44,6 +44,26 @@
       "executable": { "type": "boolean" },
       "script": { "type": "boolean" }
     } },
+    "changedPath": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "change": { "type": "string", "enum": ["added", "modified", "removed", "mode"] },
+    "finding": { "type": "object", "additionalProperties": false, "required": ["line", "label"], "properties": {
+      "line": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+      "label": { "type": "string", "minLength": 1, "maxLength": 80 }
+    } },
+    "incomingChange": { "type": "object", "additionalProperties": false, "required": ["path", "change", "script", "executable", "size", "secrets", "checked"], "properties": {
+      "path": { "$ref": "#/$defs/changedPath" },
+      "change": { "$ref": "#/$defs/change" },
+      "script": { "type": "boolean" },
+      "executable": { "type": "boolean" },
+      "size": { "$ref": "#/$defs/count" },
+      "secrets": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/finding" } },
+      "checked": { "type": "boolean" }
+    } },
+    "localEdit": { "type": "object", "additionalProperties": false, "required": ["path", "change", "script"], "properties": {
+      "path": { "$ref": "#/$defs/changedPath" },
+      "change": { "$ref": "#/$defs/change" },
+      "script": { "type": "boolean" }
+    } },
     "revision": { "type": "object", "additionalProperties": false, "required": ["revisionId", "number", "parentId", "publisher", "publisherKey", "sentAt", "summary", "changesScripts", "fileCount", "latest", "tip", "base", "branch"], "properties": {
       "revisionId": { "$ref": "#/$defs/revisionId" },
       "number": { "$ref": "#/$defs/count" },
@@ -61,8 +81,8 @@
     } }
   },
   "contracts": [{
-    "identity": "team.cloudless.skillsets", "major": 1, "minor": 0,
-    "description": "Skill sets: folders of agent skills, scripts and assets, private or shared with the Workspace. Agents find a skill, read its SKILL.md and files, and list revisions. The local Person can also publish a revision.",
+    "identity": "team.cloudless.skillsets", "major": 1, "minor": 1,
+    "description": "Skill sets: folders of agent skills, scripts and assets, private or shared with the Workspace. Agents find a skill, read its SKILL.md and files, list revisions, and review what an incoming revision changes. The local Person can also share a private skill set, publish a revision, and cancel a publication that has not been sent.",
     "ports": [
       { "name": "runtime.guide", "kind": "query", "description": "Read the Skill Sets guide: what skill sets are, how to find and read a skill, how an external coding agent installs a skill set in its harness (link, never copy), how to prepare a skill collection used outside Cloudless, what to do when several skill sets have a skill with the same name, and the limits.",
         "request": { "type": "object", "additionalProperties": false },
@@ -138,6 +158,43 @@
         } },
         "response": { "type": "object", "additionalProperties": false, "required": ["operationId"], "properties": {
           "operationId": { "$ref": "#/$defs/operationId" }
+        } }
+      },
+      { "name": "skillset.share", "kind": "command", "description": "Share a private skill set with the Workspace: its mapped folder becomes revision 1. Sharing is final: a shared skill set cannot be made private again. For a Person only: an Agent is refused with skillsets.actor_unauthorized. It finishes in the background; follow it with skillset.list. Errors (skillsets.*): actor_unauthorized, not_found, not_mapped, already_shared, publication_pending, folder_problem, sharing_unavailable, and size limits.",
+        "request": { "type": "object", "additionalProperties": false, "required": ["skillSetId"], "properties": {
+          "skillSetId": { "$ref": "#/$defs/skillSetId" }
+        } },
+        "response": { "type": "object", "additionalProperties": false, "required": ["operationId"], "properties": {
+          "operationId": { "$ref": "#/$defs/operationId" }
+        } }
+      },
+      { "name": "revision.publication.cancel", "kind": "command", "description": "Cancel a share or publish of a skill set that has not yet been offered to the Workspace. Nothing is sent; the folder stays as it is. For a Person only: an Agent is refused with skillsets.actor_unauthorized. Errors (skillsets.*): actor_unauthorized, not_found, no_publication (none pending), publication_in_progress (already offered: it completes), sharing_unavailable.",
+        "request": { "type": "object", "additionalProperties": false, "required": ["skillSetId"], "properties": {
+          "skillSetId": { "$ref": "#/$defs/skillSetId" }
+        } },
+        "response": { "type": "object", "additionalProperties": false }
+      },
+      { "name": "revision.review", "kind": "query", "description": "Review what the latest revision of a shared skill set changes before it is applied here. changes: each changed file, whether it is a script or executable, and possible secrets (line and label, never the value). edits: local edits applying would replace; overlapping: paths both change. truncated when lists are cut; changeCount and editCount are totals. Read-only. An in-app Agent sees only switched-on skill sets. Errors (skillsets.*): not_found, not_mapped, nothing_incoming, sharing_unavailable.",
+        "request": { "type": "object", "additionalProperties": false, "required": ["skillSetId"], "properties": {
+          "skillSetId": { "$ref": "#/$defs/skillSetId" }
+        } },
+        "response": { "type": "object", "additionalProperties": false, "required": ["skillSetId", "revisionId", "number", "baseNumber", "sentAt", "publisher", "summary", "state", "acknowledged", "scripts", "changeCount", "changes", "editCount", "edits", "overlapping", "truncated"], "properties": {
+          "skillSetId": { "$ref": "#/$defs/skillSetId" },
+          "revisionId": { "$ref": "#/$defs/revisionId" },
+          "number": { "$ref": "#/$defs/count" },
+          "baseNumber": { "$ref": "#/$defs/count" },
+          "sentAt": { "$ref": "#/$defs/time" },
+          "publisher": { "type": "string", "maxLength": 256 },
+          "summary": { "type": "string", "maxLength": 280 },
+          "state": { "type": "string", "enum": ["held", "waiting_for_acknowledgement", "applying", "apply_failed"] },
+          "acknowledged": { "type": "boolean" },
+          "scripts": { "$ref": "#/$defs/count" },
+          "changeCount": { "$ref": "#/$defs/count" },
+          "changes": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/$defs/incomingChange" } },
+          "editCount": { "$ref": "#/$defs/count" },
+          "edits": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/$defs/localEdit" } },
+          "overlapping": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/$defs/changedPath" } },
+          "truncated": { "type": "boolean" }
         } }
       },
       { "name": "skillsets.changed", "kind": "event", "description": "Notice that skill sets may have changed: an empty, live-only event that may coalesce, with no initial event or replay. List or read again on receipt and after reconnecting.",

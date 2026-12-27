@@ -38,7 +38,7 @@ Possible secrets are a hint, never a block. The check looks for well-known token
 
 ## Ports for agents
 
-The Package provides the Port Contract `team.cloudless.skillsets` 1.0, in [`ports.json`](ports.json). Agents reach it through the in-app Agent (with the Skill Sets Ports enabled) or the External Gateway (`cdls`). Its `runtime.guide` explains how to use it.
+The Package provides the Port Contract `team.cloudless.skillsets` 1.1, in [`ports.json`](ports.json). Agents reach it through the in-app Agent (with the Skill Sets Ports enabled) or the External Gateway (`cdls`). Its `runtime.guide` explains how to use it.
 
 | Port | Kind | What it does |
 |---|---|---|
@@ -49,14 +49,17 @@ The Package provides the Port Contract `team.cloudless.skillsets` 1.0, in [`port
 | `file.read` | query | One UTF-8 text file, in pages of at most 96 KiB of JSON text. Binary files, ignored paths, paths outside the skill set and paths through symbolic links are refused. |
 | `revision.list` | query | Revisions, newest first, 64 per page: number, publisher, time sent, summary, script changes, latest, tip, base and branch. |
 | `revision.publish` | command | Publishes the mapped folder with a summary, under the same rules as the page. A Person only. |
+| `skillset.share` | command | Shares a private skill set: its mapped folder becomes revision 1. Final. A Person only. |
+| `revision.publication.cancel` | command | Cancels a share or publish not yet offered to the Workspace. A Person only. |
+| `revision.review` | query | What the latest revision changes before it is applied here: changed files, scripts, possible secrets (line and label), the local edits it would replace, and the paths both change. No folder path and no overwrite token. Lists are bounded and say when they are cut. |
 | `skillsets.changed` | event | Empty, live-only notice to list or read again. |
 
 Who sees what:
 
-- **An in-app Agent** sees only the skill sets with **In-app Agent can use this skill set** switched on, never sees a folder path, and cannot publish (`skillsets.actor_unauthorized`).
+- **An in-app Agent** sees only the skill sets with **In-app Agent can use this skill set** switched on, never sees a folder path, and cannot share, publish or cancel a publication (`skillsets.actor_unauthorized`).
 - **A Person**, such as an agent using the External Gateway on this computer, sees every skill set on this Installation. A Person of another Installation is refused.
 
-Files are read from the mapped folder as it is now, the same files that agents outside Cloudless see. A shared skill set that is not mapped on this computer has no files here: `skill.read`, `file.read` and `revision.publish` refuse it with `skillsets.not_mapped`. Cloudless never runs a skill set's scripts.
+Files are read from the mapped folder as it is now, the same files that agents outside Cloudless see. A shared skill set that is not mapped on this computer has no files here: `skill.read`, `file.read`, `revision.publish`, `skillset.share` and `revision.review` refuse it with `skillsets.not_mapped`. Cloudless never runs a skill set's scripts.
 
 The guide opens by sending each kind of agent to its own part:
 

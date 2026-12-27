@@ -46,6 +46,13 @@ fn the_guide_fills_every_number_and_stays_small() {
         "96 KiB",
         "16 MiB",
         "280 characters",
+        "skillset.share",
+        "Sharing is final",
+        "revision.publication.cancel",
+        "skillsets.publication_in_progress",
+        "revision.review",
+        "skillsets.nothing_incoming",
+        "never the value",
     ] {
         assert!(guide.contains(needle), "the guide lacks {needle:?}");
     }
@@ -320,4 +327,86 @@ fn skill_files_in_the_wrong_case_are_a_problem_an_agent_can_see() {
     unmapped.folder = None;
     let listed = skill_set_list(vec![unmapped], Viewer::Person);
     assert_eq!(listed.skill_sets[0].problem, None);
+}
+
+fn incoming(changes: usize, secrets_each: usize, edits: usize) -> IncomingReview {
+    use crate::apply::ReviewChange;
+    IncomingReview {
+        revision_id: "a".repeat(64),
+        number: 3,
+        sent_at: 7,
+        publisher: "P".repeat(400),
+        summary: "Clearer".into(),
+        base_number: 2,
+        folder: "/home/someone/kit".into(),
+        state: "needs_ack",
+        changes: (0..changes)
+            .map(|index| ReviewChange {
+                path: format!("skills/plan/{index}.sh"),
+                change: Change::Modified,
+                script: true,
+                executable: true,
+                size: 10,
+                secrets: (0..secrets_each)
+                    .map(|line| Finding {
+                        line: u32::try_from(line + 1).unwrap(),
+                        label: "L".repeat(80),
+                    })
+                    .collect(),
+                checked: true,
+            })
+            .collect(),
+        scripts: changes as u64,
+        acknowledged: false,
+        edits: (0..edits)
+            .map(|index| PathChange {
+                path: format!("notes/{index}.md"),
+                change: Change::Added,
+                script: false,
+            })
+            .collect(),
+        edits_token: "b".repeat(64),
+        overlapping: vec!["README.md".into()],
+    }
+}
+
+#[test]
+fn a_review_shows_no_folder_or_token_and_words_its_state_as_the_ports_do() {
+    let value = serde_json::to_value(revision_review("0".repeat(32), incoming(2, 1, 1))).unwrap();
+    assert_eq!(value["state"], "waiting_for_acknowledgement");
+    assert!(value.get("folder").is_none());
+    assert!(value.get("editsToken").is_none());
+    assert_eq!(value["publisher"].as_str().unwrap().chars().count(), 256);
+    assert_eq!(value["changeCount"], 2);
+    assert_eq!(value["changes"][0]["change"], "modified");
+    assert_eq!(value["changes"][0]["secrets"][0]["line"], 1);
+    assert_eq!(value["edits"][0]["change"], "added");
+    assert_eq!(value["overlapping"], serde_json::json!(["README.md"]));
+    assert_eq!(value["truncated"], false);
+    for (from, to) in [
+        ("held", "held"),
+        ("needs_ack", "waiting_for_acknowledgement"),
+        ("applying", "applying"),
+        ("failed", "apply_failed"),
+    ] {
+        assert_eq!(incoming_state(from), to);
+    }
+}
+
+#[test]
+fn a_large_review_is_bounded_and_says_so() {
+    // Many changes, each with the most findings: the byte budget cuts the list.
+    let review = revision_review("0".repeat(32), incoming(3_000, 20, 3_000));
+    assert!(review.truncated);
+    assert_eq!(review.change_count, 3_000);
+    assert_eq!(review.edit_count, 3_000);
+    assert!(review.changes.len() < 3_000);
+    let bytes = serde_json::to_vec(&review).unwrap().len();
+    assert!(bytes < PORT_VALUE_BYTES / 2, "{bytes} bytes");
+    // Small entries: the count bound cuts the list.
+    let review = revision_review("0".repeat(32), incoming(0, 0, 3_000));
+    assert!(review.truncated);
+    assert_eq!(review.edits.len(), MAX_REVIEW_ENTRIES);
+    assert_eq!(review.overlapping, vec!["README.md".to_owned()]);
+    assert!(serde_json::to_vec(&review).unwrap().len() < PORT_VALUE_BYTES / 2);
 }

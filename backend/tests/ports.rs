@@ -43,7 +43,10 @@ fn contracts() -> &'static CompiledPortContracts {
 }
 
 fn kind_of(port: &str) -> &'static str {
-    if port == "revision.publish" {
+    if matches!(
+        port,
+        "revision.publish" | "skillset.share" | "revision.publication.cancel"
+    ) {
         "command"
     } else {
         "query"
@@ -151,6 +154,12 @@ async fn every_declared_port_answers_and_the_guide_is_a_guide() {
             "revision.publish",
             json!({ "skillSetId": absent, "summary": "x" }),
         ),
+        ("skillset.share", json!({ "skillSetId": absent })),
+        (
+            "revision.publication.cancel",
+            json!({ "skillSetId": absent }),
+        ),
+        ("revision.review", json!({ "skillSetId": absent })),
     ] {
         match port(&mut a, &person(ANA), name, request).await {
             Ok(_) => {}
@@ -222,6 +231,9 @@ async fn a_person_of_another_installation_is_refused_everywhere() {
             "revision.publish",
             json!({ "skillSetId": id, "summary": "x" }),
         ),
+        ("skillset.share", json!({ "skillSetId": id })),
+        ("revision.publication.cancel", json!({ "skillSetId": id })),
+        ("revision.review", json!({ "skillSetId": id })),
     ] {
         let error = refused(&mut a, &person(BEN), name, request).await;
         assert_eq!(error.code(), "skillsets.actor_unauthorized", "{name}");
@@ -867,4 +879,258 @@ async fn skill_files_in_the_wrong_case_are_reported_on_the_page_and_to_agents() 
         .await
         .unwrap();
     assert_eq!(listed["skillSets"][0]["problem"], Value::Null);
+}
+
+fn idle(got: &Value) -> bool {
+    got["sharing"]["publication"].is_null()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn sharing_and_cancelling_a_publication_are_for_this_installations_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let mut a = ana(&world, dir.path()).await;
+    let folder = dir.path().join("kit");
+    skill_set_folder(&folder, "Kit");
+    let id = create(&mut a, &folder).await;
+    switch(&mut a, &id, true).await;
+
+    // An Agent is refused both, even with the switch on, and nothing is appended.
+    let appends = a.log_calls("append");
+    for name in ["skillset.share", "revision.publication.cancel"] {
+        let error = refused(&mut a, &agent(), name, json!({ "skillSetId": id })).await;
+        assert_eq!(error.code(), "skillsets.actor_unauthorized", "{name}");
+    }
+    assert_eq!(a.log_calls("append"), appends);
+    assert_eq!(a.get(&id).await["sharing"]["state"], "private");
+
+    // Nothing to cancel yet.
+    let error = refused(
+        &mut a,
+        &person(ANA),
+        "revision.publication.cancel",
+        json!({ "skillSetId": id }),
+    )
+    .await;
+    assert_eq!(error.code(), "skillsets.no_publication");
+
+    // A share the Workspace refuses stays pending, and the Person cancels it: still private.
+    world.faults.lock().unwrap().append_error = Some("capability_unavailable".to_owned());
+    let shared = port(
+        &mut a,
+        &person(ANA),
+        "skillset.share",
+        json!({ "skillSetId": id }),
+    )
+    .await
+    .unwrap();
+    assert!(shared["operationId"].is_string());
+    let error = refused(
+        &mut a,
+        &person(ANA),
+        "skillset.share",
+        json!({ "skillSetId": id }),
+    )
+    .await;
+    assert_eq!(error.code(), "skillsets.publication_pending");
+    let cancelled = port(
+        &mut a,
+        &person(ANA),
+        "revision.publication.cancel",
+        json!({ "skillSetId": id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cancelled, json!({}));
+    let got = a.until(&id, "the cancelled share", idle).await;
+    assert_eq!(got["sharing"]["state"], "private");
+    world.faults.lock().unwrap().append_error = None;
+
+    // Shared through the Port, as the page shares it. Sharing again is refused.
+    port(
+        &mut a,
+        &person(ANA),
+        "skillset.share",
+        json!({ "skillSetId": id }),
+    )
+    .await
+    .unwrap();
+    a.until(&id, "the share", idle).await;
+    a.sync(&world).await;
+    let listed = loop {
+        let listed = port(&mut a, &agent(), "skillset.list", json!({}))
+            .await
+            .unwrap();
+        if listed["skillSets"][0]["sharing"] == "shared"
+            && listed["skillSets"][0]["latestRevision"] == 1
+        {
+            break listed;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(listed["skillSets"][0]["skillSetId"], id);
+    let error = refused(
+        &mut a,
+        &person(ANA),
+        "skillset.share",
+        json!({ "skillSetId": id }),
+    )
+    .await;
+    assert_eq!(error.code(), "skillsets.already_shared");
+
+    // A skill set an Agent cannot see is not found for the review either; one on its latest
+    // revision has nothing incoming.
+    switch(&mut a, &id, false).await;
+    let error = refused(
+        &mut a,
+        &agent(),
+        "revision.review",
+        json!({ "skillSetId": id }),
+    )
+    .await;
+    assert_eq!(error.code(), "skillsets.not_found");
+    let error = refused(
+        &mut a,
+        &person(ANA),
+        "revision.review",
+        json!({ "skillSetId": id }),
+    )
+    .await;
+    assert_eq!(error.code(), "skillsets.nothing_incoming");
+    a.harness.dispose().await.unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn an_incoming_revision_is_reviewed_without_folder_paths_or_changing_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let mut a = ana(&world, dir.path()).await;
+    world.person(BEN, "Ben");
+    let mut b = Node::start(&world, BEN, &data(dir.path(), "b-data")).await;
+    b.sync(&world).await;
+    let a_folder = dir.path().join("a-kit");
+    skill_set_folder(&a_folder, "Kit");
+    let id = create(&mut a, &a_folder).await;
+    a.request("skillset.share", json!({ "skillSetId": id }))
+        .await
+        .unwrap();
+    a.until(&id, "the share", idle).await;
+    a.sync(&world).await;
+    b.sync(&world).await;
+    b.until(&id, "B to see it", |got| {
+        got["sharing"]["state"] == "available"
+    })
+    .await;
+    // Not mapped on B yet: nothing to review against.
+    let error = refused(
+        &mut b,
+        &person(BEN),
+        "revision.review",
+        json!({ "skillSetId": id }),
+    )
+    .await;
+    assert_eq!(error.code(), "skillsets.not_mapped");
+    let b_folder = dir.path().join("b-kit");
+    let review = b
+        .request(
+            "skillset.join.preview",
+            json!({ "skillSetId": id, "path": b_folder.to_string_lossy() }),
+        )
+        .await
+        .unwrap()["review"]
+        .clone();
+    b.request(
+        "skillset.join",
+        json!({ "skillSetId": id, "path": b_folder.to_string_lossy(), "revisionId": review["revisionId"] }),
+    )
+    .await
+    .unwrap();
+    b.until(&id, "the join", |got| {
+        got["sharing"]["state"] == "shared" && got["sharing"]["join"].is_null()
+    })
+    .await;
+    switch(&mut b, &id, true).await;
+
+    // B edits the README; A publishes revision 2, which edits it too and adds a secret.
+    std::fs::write(b_folder.join("README.md"), "# Kit\n\nBen's.\n").unwrap();
+    std::fs::write(a_folder.join("README.md"), "# Kit\n\nAna's.\n").unwrap();
+    std::fs::write(
+        a_folder.join("config.md"),
+        "token = \"ghp_0123456789abcdefghijABCDEFGHIJ012345\"\n",
+    )
+    .unwrap();
+    a.request(
+        "skillset.publish",
+        json!({ "skillSetId": id, "summary": "Ana's README" }),
+    )
+    .await
+    .unwrap();
+    a.until(&id, "the publish", idle).await;
+    a.sync(&world).await;
+    b.sync(&world).await;
+    b.until(&id, "B to hold revision 2", |got| {
+        got["sharing"]["incoming"]["state"] == "held"
+    })
+    .await;
+
+    let appends = b.log_calls("append");
+    for actor in [person(BEN), agent()] {
+        let review = port(
+            &mut b,
+            &actor,
+            "revision.review",
+            json!({ "skillSetId": id }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(review["skillSetId"], id);
+        assert_eq!(review["number"], 2);
+        assert_eq!(review["baseNumber"], 1);
+        assert_eq!(review["state"], "held");
+        assert_eq!(review["summary"], "Ana's README");
+        assert_eq!(review["publisher"], "Ana");
+        assert_eq!(review["truncated"], false);
+        assert!(review.get("folder").is_none());
+        assert!(review.get("editsToken").is_none());
+        let changes = review["changes"].as_array().unwrap();
+        assert_eq!(review["changeCount"], changes.len());
+        let paths: Vec<&str> = changes
+            .iter()
+            .map(|change| change["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["README.md", "config.md"]);
+        assert_eq!(changes[0]["change"], "modified");
+        assert_eq!(changes[1]["change"], "added");
+        assert_eq!(changes[1]["checked"], true, "{review:#}");
+        assert_eq!(changes[1]["secrets"][0]["line"], 1, "{review:#}");
+        assert_eq!(
+            review["edits"],
+            json!([{ "path": "README.md", "change": "modified", "script": false }])
+        );
+        assert_eq!(review["overlapping"], json!(["README.md"]));
+        let text = review.to_string();
+        assert!(!text.contains(&*b_folder.to_string_lossy()));
+        assert!(!text.contains("ghp_"));
+    }
+    // Reviewing reads only: the revision is still held and the folder unchanged.
+    assert_eq!(b.log_calls("append"), appends);
+    assert_eq!(b.get(&id).await["sharing"]["incoming"]["state"], "held");
+    assert_eq!(
+        std::fs::read_to_string(b_folder.join("README.md")).unwrap(),
+        "# Kit\n\nBen's.\n"
+    );
+    // With the switch off, B's Agent does not see it.
+    switch(&mut b, &id, false).await;
+    let error = refused(
+        &mut b,
+        &agent(),
+        "revision.review",
+        json!({ "skillSetId": id }),
+    )
+    .await;
+    assert_eq!(error.code(), "skillsets.not_found");
+    a.harness.dispose().await.unwrap();
+    b.harness.dispose().await.unwrap();
 }

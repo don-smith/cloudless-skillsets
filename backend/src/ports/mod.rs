@@ -1,15 +1,17 @@
-//! The Skill Sets Port Contract 1.0 (`ports.json`): the agent surface (ADR 0059).
+//! The Skill Sets Port Contract 1.1 (`ports.json`): the agent surface (ADR 0059).
 //!
-//! An agent reads the guide, lists skill sets and skills, reads a skill and its files, and lists
-//! revisions. A Person can also publish a revision. Mapping, sharing, applying, overwriting and
-//! acknowledging stay UI requests only.
+//! An agent reads the guide, lists skill sets and skills, reads a skill and its files, lists
+//! revisions, and reviews an incoming revision. A Person can also share a private skill set,
+//! publish a revision, and cancel a publication not yet offered. Mapping, joining, unmapping,
+//! applying, overwriting, acknowledging and the Agent switch stay UI requests only.
 //!
 //! Who sees what follows the Host-authored [`PortActor`]:
 //!
 //! - a Person must be this Installation's Person (another one is refused) and sees every skill
 //!   set here, with its folder path;
 //! - an Agent sees only the skill sets with the in-app Agent switch on, never a folder path, and
-//!   cannot publish. A skill set it cannot see is `skillsets.not_found`.
+//!   cannot share, publish or cancel a publication. A skill set it cannot see is
+//!   `skillsets.not_found`.
 //!
 //! Files are read from the mapped folder as it is now, the same files external agents see.
 //!
@@ -32,11 +34,15 @@ use serde_json::json;
 
 pub use provider::Provider;
 
+use crate::apply::IncomingReview;
+use crate::apply::drift::{Change, PathChange};
 use crate::folder::Ignore;
 use crate::folder::codec::{self, TEMP_SUFFIX, WriteRefused};
 use crate::revision::codec::{MAX_FILE_BYTES, MAX_SUMMARY_CHARS, valid_path};
 use crate::scripts::is_script;
+use crate::secrets::Finding;
 use crate::service::{NOT_FOUND, NOT_MAPPED, lock, storage_error};
+use crate::sharing::SHARING_UNAVAILABLE;
 use crate::sharing::publish::{FILE_TOO_LARGE, FOLDER_PROBLEM, Kind};
 use crate::store::SkillSetSummary;
 use crate::worker::Shared;
@@ -78,6 +84,10 @@ const LIST_BUDGET: usize = 160 * 1024;
 const MAX_SKILL_FOLDERS: usize = 1_000;
 /// The longest publisher label a revision carries.
 const MAX_PUBLISHER_CHARS: usize = 256;
+/// The most entries each list of one `revision.review` answer holds.
+pub const MAX_REVIEW_ENTRIES: usize = 1_000;
+/// The most bytes the lists of one `revision.review` answer take together.
+const REVIEW_BUDGET: usize = 96 * 1024;
 
 pub const GUIDE: &str = "runtime.guide";
 pub const SKILLSET_LIST: &str = "skillset.list";
@@ -86,6 +96,9 @@ pub const SKILL_READ: &str = "skill.read";
 pub const FILE_READ: &str = "file.read";
 pub const REVISION_LIST: &str = "revision.list";
 pub const REVISION_PUBLISH: &str = "revision.publish";
+pub const SKILLSET_SHARE: &str = "skillset.share";
+pub const PUBLICATION_CANCEL: &str = "revision.publication.cancel";
+pub const REVISION_REVIEW: &str = "revision.review";
 pub const CHANGED: &str = "skillsets.changed";
 
 fn refuse(code: &str, details: serde_json::Value) -> BackendError {
@@ -109,6 +122,15 @@ fn viewer(context: &Context<State>, actor: &PortActor) -> Result<Viewer, Backend
         }
         PortActor::Person { .. } => Err(refuse(ACTOR_UNAUTHORIZED, json!({}))),
         PortActor::Agent { .. } => Ok(Viewer::Agent),
+    }
+}
+
+/// Only this Installation's Person may do this: an Agent is refused before anything is read.
+fn person_only(context: &Context<State>, actor: &PortActor) -> Result<(), BackendError> {
+    if viewer(context, actor)? == Viewer::Person {
+        Ok(())
+    } else {
+        Err(refuse(ACTOR_UNAUTHORIZED, json!({})))
     }
 }
 
@@ -713,6 +735,145 @@ struct PublishRequest {
     summary: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IdRequest {
+    skill_set_id: String,
+}
+
+// ---------------------------------------------------------------- revision.review
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewChangeEntry {
+    path: String,
+    change: Change,
+    script: bool,
+    executable: bool,
+    size: u64,
+    secrets: Vec<Finding>,
+    checked: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RevisionReviewResponse {
+    skill_set_id: String,
+    revision_id: String,
+    number: u64,
+    base_number: u64,
+    sent_at: u64,
+    publisher: String,
+    summary: String,
+    state: &'static str,
+    acknowledged: bool,
+    scripts: u64,
+    change_count: u64,
+    changes: Vec<ReviewChangeEntry>,
+    edit_count: u64,
+    edits: Vec<PathChange>,
+    overlapping: Vec<String>,
+    truncated: bool,
+}
+
+/// The Port vocabulary for an incoming revision's state, as `skillset.list` words it.
+fn incoming_state(state: &str) -> &'static str {
+    match state {
+        "needs_ack" => "waiting_for_acknowledgement",
+        "applying" => "applying",
+        "failed" => "apply_failed",
+        _ => "held",
+    }
+}
+
+/// What a Port shows of a review: no folder path and no overwrite token, since overwriting is
+/// not a Port, and lists bounded by count and size so the answer stays under the Port bound.
+fn revision_review(skill_set_id: String, review: IncomingReview) -> RevisionReviewResponse {
+    // `None` once the byte budget ran out: every later list is cut too.
+    let mut budget = Some(REVIEW_BUDGET);
+    let mut truncated = false;
+    let mut take = |cost: usize, taken: usize| {
+        let left = budget.and_then(|budget| budget.checked_sub(cost));
+        if left.is_none() {
+            budget = None;
+        }
+        if left.is_none() || taken >= MAX_REVIEW_ENTRIES {
+            truncated = true;
+            return false;
+        }
+        budget = left;
+        true
+    };
+    let change_count = review.changes.len() as u64;
+    let mut changes = Vec::new();
+    for change in review.changes {
+        let cost = 128
+            + text::json_len(&change.path)
+            + change
+                .secrets
+                .iter()
+                .map(|finding| 32 + text::json_len(&finding.label))
+                .sum::<usize>();
+        if !take(cost, changes.len()) {
+            break;
+        }
+        changes.push(ReviewChangeEntry {
+            path: change.path,
+            change: change.change,
+            script: change.script,
+            executable: change.executable,
+            size: change.size,
+            secrets: change.secrets,
+            checked: change.checked,
+        });
+    }
+    let edit_count = review.edits.len() as u64;
+    let mut edits = Vec::new();
+    for edit in review.edits {
+        if !take(64 + text::json_len(&edit.path), edits.len()) {
+            break;
+        }
+        edits.push(edit);
+    }
+    let mut overlapping = Vec::new();
+    for path in review.overlapping {
+        if !take(8 + text::json_len(&path), overlapping.len()) {
+            break;
+        }
+        overlapping.push(path);
+    }
+    RevisionReviewResponse {
+        skill_set_id,
+        revision_id: review.revision_id,
+        number: review.number,
+        base_number: review.base_number,
+        sent_at: review.sent_at,
+        publisher: review.publisher.chars().take(MAX_PUBLISHER_CHARS).collect(),
+        summary: review.summary,
+        state: incoming_state(review.state),
+        acknowledged: review.acknowledged,
+        scripts: review.scripts,
+        change_count,
+        changes,
+        edit_count,
+        edits,
+        overlapping,
+        truncated,
+    }
+}
+
+/// The sharing of this activation, or `skillsets.sharing_unavailable`.
+fn sharing(
+    context: &Context<State>,
+) -> Result<std::sync::Arc<crate::sharing::Inner>, BackendError> {
+    context
+        .state()
+        .sharing
+        .as_ref()
+        .map(|sharing| sharing.inner.clone())
+        .ok_or_else(|| refuse(SHARING_UNAVAILABLE, json!({})))
+}
+
 // ---------------------------------------------------------------- the guide
 
 #[derive(Debug, Serialize)]
@@ -823,9 +984,7 @@ pub fn register(router: Router<State>) -> Router<State> {
             "command",
             |context: Context<State>, actor: PortActor, request: PublishRequest| async move {
                 // Publishing is for people: an Agent is refused before anything is read.
-                if viewer(&context, &actor)? != Viewer::Person {
-                    return Err(refuse(ACTOR_UNAUTHORIZED, json!({})));
-                }
+                person_only(&context, &actor)?;
                 if find(&context, Viewer::Person, &request.skill_set_id)
                     .await?
                     .folder
@@ -840,6 +999,60 @@ pub fn register(router: Router<State>) -> Router<State> {
                     request.summary,
                 )
                 .await
+            },
+        )
+        .port_request(
+            OWN_CONTRACT,
+            SKILLSET_SHARE,
+            "command",
+            |context: Context<State>, actor: PortActor, request: IdRequest| async move {
+                // Sharing publishes revision 1: for people only, like publishing.
+                person_only(&context, &actor)?;
+                if find(&context, Viewer::Person, &request.skill_set_id)
+                    .await?
+                    .folder
+                    .is_none()
+                {
+                    return Err(refuse(NOT_MAPPED, json!({})));
+                }
+                publish(&context, request.skill_set_id, Kind::Share, String::new()).await
+            },
+        )
+        .port_request(
+            OWN_CONTRACT,
+            PUBLICATION_CANCEL,
+            "command",
+            |context: Context<State>, actor: PortActor, request: IdRequest| async move {
+                person_only(&context, &actor)?;
+                find(&context, Viewer::Person, &request.skill_set_id).await?;
+                let inner = sharing(&context)?;
+                let worker = inner.clone();
+                context
+                    .blocking(move |_| {
+                        crate::sharing::publish::cancel(&worker, &request.skill_set_id)
+                    })
+                    .await?;
+                inner.wake.notify_one();
+                context.state().notify_changed();
+                Ok(Empty {})
+            },
+        )
+        .port_request(
+            OWN_CONTRACT,
+            REVISION_REVIEW,
+            "query",
+            |context: Context<State>, actor: PortActor, request: IdRequest| async move {
+                let viewer = viewer(&context, &actor)?;
+                if find(&context, viewer, &request.skill_set_id)
+                    .await?
+                    .folder
+                    .is_none()
+                {
+                    return Err(refuse(NOT_MAPPED, json!({})));
+                }
+                let inner = sharing(&context)?;
+                let review = crate::apply::review(&inner, &request.skill_set_id).await?;
+                Ok(revision_review(request.skill_set_id, review))
             },
         )
         .port_event(
