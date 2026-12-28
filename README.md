@@ -110,6 +110,32 @@ A shared file's path must also follow the revision format's rules. In short: at 
 
 To add a skill set, select **+** in the Skill sets panel. Choose the folder with **Choose folder…**, or type its absolute path, then select **Preview**. The preview shows what the folder holds, or what is missing. A folder inside a git working tree needs a confirmation.
 
+## Install
+
+Install the latest release with one command:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/don-smith/cloudless-package-ci/main/install-package.sh | sh -s cloudless-skillsets
+```
+
+The script downloads the build for your computer (macOS on Apple silicon, or Linux on x86_64), checks it against the release's `SHA256SUMS`, and unzips it into `~/cloudless/desktop/packages/team.cloudless.skillsets/`. It asks before it creates that folder. Then, in Cloudless, install the Package from that folder. To update, run the command again and reload the Package in Cloudless.
+
+On a headless Linux Host, add `--headless`: it installs the build without GTK into `~/cloudless/headless/packages/`. There is no **Choose folder…** button there; type folder paths instead.
+
+To install without the script:
+
+1. Download the zip for your computer from the [latest release](https://github.com/don-smith/cloudless-skillsets/releases/latest).
+2. Unzip it into `~/cloudless/desktop/packages/`, which gives `~/cloudless/desktop/packages/team.cloudless.skillsets/`.
+3. On macOS, clear the download quarantine, or Gatekeeper blocks the unsigned Backend when Cloudless starts it:
+
+   ```sh
+   xattr -dr com.apple.quarantine ~/cloudless/desktop/packages/team.cloudless.skillsets
+   ```
+
+4. In Cloudless, install the Package from that folder.
+
+Releases are built by the shared [Cloudless Package CI](https://github.com/don-smith/cloudless-package-ci) workflow. To release, set the same version in `cloudless.package.json` and `package.json`, run the **Package** workflow on `main` from the Actions tab, then push a `v<version>` tag.
+
 ## Requirements
 
 - Node.js and npm.
@@ -138,7 +164,7 @@ On Linux, `npm run build` includes the GTK3 folder chooser, so it needs the GTK3
 - `npm run build` builds the Backend and UI, assembles `dist/team.cloudless.skillsets/`, and validates and smoke-launches it.
 - `npm run check:reidentify` copies the built Package, gives the copy another identity and display name, rewrites the copy's Port Contract identity in `ports.json` and its digest in the manifest, and validates it. Run it after `npm run build`.
 
-## Install it on your computer
+## Install a local build
 
 1. Run `npm run build`.
 2. In Cloudless, add `dist/team.cloudless.skillsets/` as a Personal Package.

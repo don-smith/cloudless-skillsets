@@ -1,0 +1,19 @@
+# Tests, builds and releases this Package with the shared Cloudless Package workflow.
+# See https://github.com/don-smith/cloudless-package-ci for what each trigger runs.
+name: Package
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    uses: don-smith/cloudless-package-ci/.github/workflows/package.yml@main
+    permissions:
+      contents: write
