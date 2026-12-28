@@ -345,7 +345,9 @@ fn a_swap_is_refused_when_the_obstacle_is_not_what_the_plan_deletes() {
 
 /// A case-only rename with a content change, on a simulated case-insensitive volume: a hard link
 /// makes `Foo.md` and `foo.md` one file, as they are on macOS.
-#[cfg(unix)]
+// Linux only: these model a case- or normalization-insensitive macOS volume with hard links,
+// and their assertions hold only on that model, not on a real macOS volume.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_case_only_rename_applies_on_a_case_insensitive_volume() {
     let dir = tempfile::tempdir().unwrap();
@@ -405,7 +407,7 @@ fn a_case_only_rename_applies_on_a_case_insensitive_volume() {
 /// A folder listing that models a case-insensitive volume over hard links: a name in `aliases`
 /// is a second spelling that opens the same file, so it is left out of the listing while the
 /// spelling the volume stores (another name for the same file) is still there.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn case_insensitive(aliases: &[&str]) -> impl Fn(&Path) -> io::Result<Vec<OsString>> + use<> {
     use std::os::unix::fs::MetadataExt;
     let aliases: Vec<OsString> = aliases.iter().map(OsString::from).collect();
@@ -429,6 +431,7 @@ fn case_insensitive(aliases: &[&str]) -> impl Fn(&Path) -> io::Result<Vec<OsStri
 }
 
 /// The local edits a scan of `root` shows against `target`.
+#[cfg(target_os = "linux")]
 fn drift_from(root: &Path, target: &Revision) -> Vec<drift::PathChange> {
     drift::diff(&from(target), &scanned(root))
 }
@@ -436,7 +439,9 @@ fn drift_from(root: &Path, target: &Revision) -> Vec<drift::PathChange> {
 /// A case-only rename with unchanged content on a case-insensitive volume: `foo.md` opens the
 /// stored `Foo.md`, so the write already holds its target, but the volume still lists `Foo.md`.
 /// The guarded deletion runs, and the folder ends with only the new spelling.
-#[cfg(unix)]
+// Linux only: these model a case- or normalization-insensitive macOS volume with hard links,
+// and their assertions hold only on that model, not on a real macOS volume.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_same_content_case_only_rename_stores_the_new_spelling() {
     let dir = tempfile::tempdir().unwrap();
@@ -491,7 +496,9 @@ fn a_same_content_case_only_rename_stores_the_new_spelling() {
 
 /// The same rename with a content change, and the edited cases in both directions, on the
 /// modelled volume.
-#[cfg(unix)]
+// Linux only: these model a case- or normalization-insensitive macOS volume with hard links,
+// and their assertions hold only on that model, not on a real macOS volume.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_case_only_rename_with_a_content_change_or_an_edit_on_a_modelled_volume() {
     let base = [("README.md", "# Kit\n", false), ("Foo.md", "old\n", false)];
@@ -542,7 +549,9 @@ fn a_case_only_rename_with_a_content_change_or_an_edit_on_a_modelled_volume() {
 
 /// An NFD to NFC rename of one file: the fold proposes the pair, and on a volume where the two
 /// spellings are one file the write's path counts as cleared.
-#[cfg(unix)]
+// Linux only: these model a case- or normalization-insensitive macOS volume with hard links,
+// and their assertions hold only on that model, not on a real macOS volume.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_nfd_to_nfc_rename_is_cleared_on_a_same_file_volume() {
     let nfd = "cafe\u{301}.md";
