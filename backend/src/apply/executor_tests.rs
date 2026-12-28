@@ -2,16 +2,17 @@
 //! recovery after a restart, and overwriting local edits.
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::ffi::OsString;
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::io;
 use std::path::Path;
 
 use super::drift::{self, FileState};
-use super::executor::{
-    CONFLICT_SUFFIX, Op, check, check_listed, execute, execute_listed, matches, matches_listed,
-    plan, put_back, retarget,
-};
+use super::executor::{CONFLICT_SUFFIX, Op, check, execute, matches, plan, put_back, retarget};
+#[cfg(target_os = "linux")]
+use super::executor::{check_listed, execute_listed, matches_listed};
 use crate::folder::codec::{TEMP_SUFFIX, hex, temp_name};
 use crate::folder::{Ignore, sha256};
 use crate::revision::{Revision, RevisionFile};

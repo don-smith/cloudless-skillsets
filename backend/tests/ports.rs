@@ -853,11 +853,13 @@ async fn skill_files_in_the_wrong_case_are_reported_on_the_page_and_to_agents() 
             .unwrap();
         assert_eq!(listed["skillSets"][0]["problem"], "skill_md_case");
     }
-    // Not read as a skill: harnesses expect SKILL.md.
+    // Not read as a skill: harnesses expect SKILL.md. A case-insensitive macOS volume opens
+    // skills/review/skill.md as SKILL.md, so it is read there; the page still reports it.
     let skills = port(&mut a, &agent(), "skill.list", json!({ "skillSetId": id }))
         .await
         .unwrap();
-    assert_eq!(skills["skills"].as_array().unwrap().len(), 1);
+    let expected = if cfg!(target_os = "macos") { 2 } else { 1 };
+    assert_eq!(skills["skills"].as_array().unwrap().len(), expected);
 
     // Renamed to SKILL.md: read, and nothing left to report.
     let review = folder.join("skills/review");
